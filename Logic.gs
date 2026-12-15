@@ -230,11 +230,13 @@ function withInstallment(label, n, of) {
  * lines: [{amount, deferrable, unit, label, ...}] — lines that share a `unit`
  *   (a job and its shipping) are split or moved together.
  *
- * Order of preference (smallest disruption first):
- *   1. split ONE unit in 2 (half now, half next month)
- *   2. split ONE unit in 3
- *   3. move the largest unit to next month entirely, then try again
- * Never splits a unit more than 3 ways (maxSplit).
+ * Jobs are only ever split, never moved whole. Order of preference:
+ *   1. split ONE job in 2 (half now, half next month): the smallest job that
+ *      gets the store within budget that way
+ *   2. otherwise split ONE job in 3 the same way
+ *   3. otherwise split the largest job in 3 and try again with the next job
+ * A job's shipping line shares its unit, so it is split the same way.
+ * Never splits a job more than 3 ways (maxSplit).
  *
  * Returns {lines, queued:[{line, monthOffset, n, of}], before, after, over, status}
  */
@@ -272,41 +274,33 @@ function fitBudget(lines, budget, tolerance, maxSplit) {
       if (fits.length) { chosen = fits[0]; n = ways; }
     }
 
-    if (chosen) {
-      chosen.lines.forEach(function (l) {
-        var parts = splitAmount(l.amount, n);
-        var nowLine = shallowCopy(l);
-        nowLine.amount = parts[0];
-        nowLine.label = withInstallment(l.label, 1, n);
-        nowLine.deferrable = false;
-        replaceLine(working, l, nowLine);
-        for (var i = 1; i < n; i++) {
-          var later = shallowCopy(l);
-          later.amount = parts[i];
-          later.label = withInstallment(l.label, i + 1, n);
-          later.deferrable = false;
-          queued.push({ line: later, monthOffset: i, n: i + 1, of: n });
-        }
-      });
-      actions.push('Split ' + chosen.lines[0].label + ' over ' + n + ' months');
-    } else {
-      list.sort(function (a, b) { return b.amount - a.amount; });
-      var u = list[0];
-      u.lines.forEach(function (l) {
-        working.splice(working.indexOf(l), 1);
-        var later = shallowCopy(l);
-        later.deferrable = false;
-        later.label = l.label + ' (moved from prior month)';
-        queued.push({ line: later, monthOffset: 1, n: null, of: null });
-      });
-      actions.push('Moved ' + u.lines[0].label + ' to next month');
+    if (!chosen) { // no single job is big enough: split the largest in 3, then look again
+      chosen = list.sort(function (a, b) { return b.amount - a.amount; })[0];
+      n = maxSplit;
     }
+    chosen.lines.forEach(function (l) {
+      var parts = splitAmount(l.amount, n);
+      var nowLine = shallowCopy(l);
+      nowLine.amount = parts[0];
+      nowLine.label = withInstallment(l.label, 1, n);
+      nowLine.deferrable = false;
+      replaceLine(working, l, nowLine);
+      for (var i = 1; i < n; i++) {
+        var later = shallowCopy(l);
+        later.amount = parts[i];
+        later.label = withInstallment(l.label, i + 1, n);
+        later.deferrable = false;
+        queued.push({ line: later, monthOffset: i, n: i + 1, of: n });
+      }
+    });
+    actions.push('Split ' + chosen.lines[0].label + ' over ' + n + ' months' +
+      (chosen.lines.length > 1 ? ' (shipping split too)' : ''));
   }
   var after = total(working);
   return {
     lines: working, queued: queued, before: before, after: after, actions: actions,
     status: after > cap ? 'STILL OVER — notify Jess'
-      : 'Within budget after moving $' + round2(before - after).toFixed(2) + ' to later months (was $' +
+      : 'Within budget after splitting $' + round2(before - after).toFixed(2) + ' into later months (was $' +
         round2(before - budget).toFixed(2) + ' over budget) — tell Jess'
   };
 }

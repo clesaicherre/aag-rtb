@@ -31,13 +31,13 @@ front of the workbook. The tab uses the same layout as the tabs you build by han
    "all locations" from the name, or group words like *Upstate*, *RDU*, *AVL*, *Fort Myers*
    (set on **RTB Groups**). `BILL TO AAG` jobs go in the AAG block. An AAG job with no split
    noted goes in the AAG block, highlighted with "confirm with Jess".
-6. **Keeps each store within its budget.** If a store is over, it changes as little as it can:
-   - First, it splits one of this month's jobs over 2 months.
-   - If that isn't enough, it splits one job over 3 months.
-   - If it's still over, it moves the largest job to next month and checks again.
+6. **Keeps each store within its budget.** If a store is over, it splits jobs rather than moving them:
+   - First, it splits one of this month's jobs over 2 months (the smallest job that is enough).
+   - If no job is big enough for that, it splits one over 3 months.
+   - If it's still over, it splits the largest job over 3 months and checks again with the next job.
 
-   A job always moves together with its shipping line. Jobs are never spread over more than 3
-   months, and shared, recurring and already-scheduled lines are never moved. Every later
+   A TV or Radio job's shipping line is always split the same way as the job. Jobs are never spread over more than 3
+   months, and shared, recurring and already-scheduled lines are never split again. Every later
    installment goes on the **Accrual Queue** with its month, so it is pulled in automatically
    when you build that month. Stores that were adjusted, or are still over, are marked
    "notify Jess" (per the Rules tab).

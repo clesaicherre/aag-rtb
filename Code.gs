@@ -274,7 +274,7 @@ function buildMonth_(targetKey) {
   var adjusted = Object.keys(results).filter(function (c) { return !/OVER/.test(results[c].status) && results[c].actions.length; });
   log.push(billedRows.length + ' accrual line(s) pulled into this month.');
   log.push(newQueue.length + ' line(s) moved to future months (see Accrual Queue).');
-  if (adjusted.length) log.push('Were over budget, now within it after moving lines to later months (TOTAL in yellow) — tell Jess: ' + adjusted.join(', '));
+  if (adjusted.length) log.push('Were over budget, now within it after splitting jobs over later months (TOTAL in yellow) — tell Jess: ' + adjusted.join(', '));
   if (over.length) log.push('STILL over budget (TOTAL in red) — notify Jess: ' + over.join(', '));
   log.push(flagged + ' line(s) highlighted yellow need a price or a delivery count.');
   if (oldTab.carried || oldTab.skipped) log.push(oldTab.carried + ' item(s) from the old Accruals tab (not struck through) carried into this month' +
