@@ -676,6 +676,7 @@ function writeAccrualsBlock_(targetKey, tabName, prevLabels) {
   q.getDataRange().getValues().slice(1).forEach(function (r) {
     var store = String(r[0]).trim().toUpperCase(), status = String(r[7]).trim(), month = normKey_(r[3]);
     if (!store || !r[1]) return;
+    if (isShootLine(r[1])) return; // shoot payments are listed with the shoot sheets lower on the tab
     var now = status === 'Billed' && tabNameOf_(r[8]) === tabName;
     var later = status === 'Open' && month > targetKey;
     if (!now && !later) return;
@@ -909,9 +910,26 @@ function writeTab_(cfg, targetKey, tabName, aagLines, results, legacy) {
   sh.getRange(1, 8, 1, 5).setFontWeight('bold').setBackground(FMT.header);
   sh.getRange(2, 9, sum.length - 1, 3).setNumberFormat('"$"#,##0.00');
 
+  // Owed in later months, read live from the Accrual Queue tab (Open lines), so the dashboard
+  // and anyone reading this tab see changes made on Accrual Queue without a rebuild.
+  var q = "'" + TAB_QUEUE + "'!", owed = [[]];
+  var ahead = [1, 2, 3].map(function (n) { return addMonths(targetKey, n); });
+  ahead.forEach(function (k) { var p = parseMonthKey(k); owed[0].push('Owed ' + MONTH_ABBR[p.m - 1] + ' ' + String(p.y).slice(2)); });
+  owed[0].push('Owed later');
+  for (var i = 2; i <= sum.length; i++) {
+    var f = function (crit) {
+      return '=SUM(IFERROR(FILTER(' + q + 'C2:C,' + q + 'A2:A=H' + i + ',' + q + 'H2:H="Open",' + crit + '),0))';
+    };
+    owed.push(ahead.map(function (k) { return f('TO_TEXT(' + q + 'D2:D)="' + k + '"'); })
+      .concat([f('TO_TEXT(' + q + 'D2:D)>"' + ahead[2] + '"')]));
+  }
+  sh.getRange(1, 13, owed.length, 4).setValues(owed).setFontFamily(FMT.font).setFontSize(10);
+  sh.getRange(1, 13, 1, 4).setFontWeight('bold').setBackground(FMT.header);
+  sh.getRange(2, 13, owed.length - 1, 4).setNumberFormat('"$"#,##0.00');
+
   sh.setColumnWidth(1, 220); sh.setColumnWidth(2, 296); sh.setColumnWidth(3, 684);
   sh.setColumnWidth(4, 100); sh.setColumnWidth(5, 100); sh.setColumnWidth(6, 320); sh.setColumnWidth(7, 30);
-  sh.autoResizeColumns(8, 5);
+  sh.autoResizeColumns(8, 9);
   ss.setActiveSheet(sh);
 }
 
