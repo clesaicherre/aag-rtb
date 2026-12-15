@@ -310,7 +310,7 @@ function addJob_(cfg, lines, aagLines, payer, section, unit, items, flag) {
     if (suffix && !/split|bill (across|evenly)/i.test(it.label)) it = Object.assign({}, it, { label: it.label + suffix });
     var share = it.amount == null ? null : round2(it.amount / nShares);
     aagLines.push({ store: 'AAG', section: section, unit: unit, label: it.label, amount: share, full: it.amount,
-      flag: it.flag, note: 'Split ' + nShares + ' ways: ' + who + why });
+      flag: it.flag, note: 'Split ' + nShares + ' ways: ' + who + why + (it.note ? ' — ' + it.note : '') });
     Object.keys(counts).forEach(function (store) {
       if (!cfg.storeByCode[store]) return;
       lines.push({ store: store, section: section, unit: unit + ':' + store, label: it.label + (counts[store] > 1 ? ' (x' + counts[store] + ' shares)' : ''),
@@ -530,7 +530,7 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
     var isShip = /^shipping/i.test(label);
     var p = parseJobName(label);
     if (!isShip) lastJob = { label: label, p: p };
-    if (struck) continue;
+    if (struck || amt === 0) continue; // struck = already billed; $0 = nothing to bill
 
     var key = 'Accruals tab: ' + label + ' | ' + amt;
     n[key] = (n[key] || 0) + 1;
@@ -560,8 +560,8 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
         var full = amt * payer.shares.length;
         item.amount = Math.abs(full - Math.round(full)) < 0.05 ? Math.round(full) : round2(full); // 496.67 x 3 -> 1490
       }
-      item.aagOnlyFlag = true;
-      item.flag = 'From old Accruals tab — check the split (' + (cents ? amt + ' read as each store\'s share' : amt + ' read as the full cost') + ')';
+      // Not highlighted; the note in column F says how the amount was read.
+      item.note += ' — ' + (cents ? amt + ' read as each store\'s share' : amt + ' read as the full cost');
       addJob_(cfg, lines, aagLines, payer, sec, 'O:' + key, [item]);
     }
     out.carried++;
@@ -622,7 +622,7 @@ function writeTab_(cfg, targetKey, tabName, aagLines, results, legacy) {
     var rn = push(['', l.label, '', l.amount == null ? '' : l.amount, l.full == null ? '' : l.full, note(l)]);
     if (shipping) st.bar.push(rn);
     else if (l.section === 'Other') st.light.push(rn);
-    if (l.amount == null || l.flag) st.yellow.push(rn);
+    if (l.amount == null || (l.flag && !shipping)) st.yellow.push(rn);
     return rn;
   }
   function sections(ls, grouped) {
