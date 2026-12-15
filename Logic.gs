@@ -305,7 +305,9 @@ function fitBudget(lines, budget, tolerance, maxSplit) {
   var after = total(working);
   return {
     lines: working, queued: queued, before: before, after: after, actions: actions,
-    status: after > cap ? 'STILL OVER — notify Jess' : 'Adjusted — notify Jess (was over by more than $' + tolerance + ')'
+    status: after > cap ? 'STILL OVER — notify Jess'
+      : 'Within limit after moving $' + round2(before - after).toFixed(2) + ' to later months (was $' +
+        round2(before - budget).toFixed(2) + ' over budget) — tell Jess'
   };
 }
 

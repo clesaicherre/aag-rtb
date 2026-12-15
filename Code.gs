@@ -19,7 +19,46 @@ function onOpen() {
     .addItem('Check Toggl time…', 'menuTogglCheck')
     .addItem('Set API tokens…', 'menuSetTokens')
     .addItem('Create / refresh config tabs', 'menuSetup')
+    .addSeparator()
+    .addItem('Hide & lock helper tabs', 'menuHideHelpers')
+    .addItem('Show helper tabs', 'menuShowHelpers')
     .addToUi();
+}
+
+// Tabs the script uses behind the scenes. Month tabs (e.g. "December 26") are not included.
+function helperTabs_() {
+  var ss = SpreadsheetApp.getActive();
+  return [TAB_CONFIG, TAB_STORES, TAB_GROUPS, TAB_RECURRING, TAB_QUEUE, 'Toggl Check']
+    .map(function (n) { return ss.getSheetByName(n); }).filter(function (sh) { return sh; });
+}
+
+/**
+ * Hides the helper tabs and protects them so only the person running this (plus the
+ * file owner, whom Google always allows) can edit them. Google Sheets cannot hide a tab
+ * from some people only: view-only users cannot open hidden tabs; editors could unhide
+ * them to look, but cannot change them.
+ */
+function menuHideHelpers() {
+  var ui = SpreadsheetApp.getUi();
+  var me = Session.getEffectiveUser();
+  var tabs = helperTabs_();
+  var visible = SpreadsheetApp.getActive().getSheets().filter(function (sh) { return !sh.isSheetHidden(); });
+  tabs.forEach(function (sh) {
+    var p = sh.getProtections(SpreadsheetApp.ProtectionType.SHEET)[0] || sh.protect();
+    p.setDescription('AAG Billing helper tab — edited by the billing script');
+    p.addEditor(me);
+    p.removeEditors(p.getEditors().filter(function (u) { return u.getEmail() !== me.getEmail(); }));
+    if (p.canDomainEdit()) p.setDomainEdit(false);
+    if (visible.length > 1 && !sh.isSheetHidden()) { sh.hideSheet(); visible.splice(visible.indexOf(sh), 1); }
+  });
+  ui.alert('Done', tabs.length + ' helper tab(s) hidden and locked: ' + tabs.map(function (s) { return s.getName(); }).join(', ') +
+    '.\n\nOnly you (and the file owner) can edit them. Use AAG Billing → Show helper tabs to see them again.' +
+    '\n\nNote: other people cannot run Build billing month while these are locked to you.', ui.ButtonSet.OK);
+}
+
+function menuShowHelpers() {
+  helperTabs_().forEach(function (sh) { sh.showSheet(); });
+  SpreadsheetApp.getUi().alert('Helper tabs are visible again (still locked to you).');
 }
 
 function menuSetup() {
@@ -229,10 +268,12 @@ function buildMonth_(targetKey) {
 
   var flagged = 0;
   Object.keys(results).forEach(function (c) { results[c].lines.forEach(function (l) { if (l.amount == null || l.flag) flagged++; }); });
-  var over = Object.keys(results).filter(function (c) { return results[c].actions.length || /OVER/.test(results[c].status); });
+  var over = Object.keys(results).filter(function (c) { return /OVER/.test(results[c].status); });
+  var adjusted = Object.keys(results).filter(function (c) { return !/OVER/.test(results[c].status) && results[c].actions.length; });
   log.push(billedRows.length + ' accrual line(s) pulled into this month.');
   log.push(newQueue.length + ' line(s) moved to future months (see Accrual Queue).');
-  if (over.length) log.push('Over budget by more than $' + cfg.settings.BUDGET_TOLERANCE + ' — notify Jess: ' + over.join(', '));
+  if (adjusted.length) log.push('Were over budget by more than $' + cfg.settings.BUDGET_TOLERANCE + ', now within it after moving lines to later months (TOTAL in yellow) — tell Jess: ' + adjusted.join(', '));
+  if (over.length) log.push('STILL over budget by more than $' + cfg.settings.BUDGET_TOLERANCE + ' (TOTAL in red) — notify Jess: ' + over.join(', '));
   log.push(flagged + ' line(s) highlighted yellow need a price or a delivery count.');
   if (oldTab.carried || oldTab.skipped) log.push(oldTab.carried + ' item(s) from the old Accruals tab (not struck through) carried into this month' +
     (oldTab.skipped ? '; ' + oldTab.skipped + ' already billed on an earlier tab were skipped' : '') + '.');
@@ -635,8 +676,11 @@ function writeTab_(cfg, targetKey, tabName, aagLines, results, legacy) {
       sections(ls, true);
       st.light.push(push([]));
     }, 'TOTAL COST', function (a, b) { return '=SUM(D' + a + ':D' + b + ')'; });
-    var bad = res && (res.actions.length || /OVER/.test(res.status));
-    if (bad) { st.over.push(tot); rows[tot - 1][5] = res.actions.join('; ') || res.status; }
+    // Red: still over the $500 limit (or no budget set). Yellow: the build moved lines to
+    // later months to get under the limit, so Jess should know.
+    var stillOver = res && /OVER/.test(res.status);
+    if (stillOver) { st.over.push(tot); rows[tot - 1][5] = res.status + (res.actions.length ? ': ' + res.actions.join('; ') : ''); }
+    else if (res && res.actions.length) { st.yellow.push(tot); rows[tot - 1][5] = res.status + ': ' + res.actions.join('; '); }
     summary.push([s.code, s.budget, '=D' + tot, '=D' + tot + '-I' + (summary.length + 2), res ? res.status : 'OK']);
   });
 
