@@ -116,6 +116,7 @@ function progress_(msg, seconds) {
 
 function buildMonth_(targetKey) {
   reopenQueueFor_(tabNameFor(targetKey)); // anything marked billed on this tab is billed again by this build
+  var tidy = prepareAccrualsTab_(tabNameFor(targetKey));
   var budgetsSet = applyBudgetUpdate_();
   var cfg = loadConfig_();
   var log = [];
@@ -259,12 +260,13 @@ function buildMonth_(targetKey) {
   var tabName = tabNameFor(targetKey);
   var legacy = [];
   writeTab_(cfg, targetKey, tabName, aagLines, results, legacy);
-  progress_('Step 6 of 6: updating Accrual Queue…');
+  progress_('Step 6 of 6: updating Accrual Queue and the Accruals tab…');
   markQueueBilled_(billedRows, tabName);
   if (newQueue.length) {
     var q = SpreadsheetApp.getActive().getSheetByName(TAB_QUEUE);
     q.getRange(q.getLastRow() + 1, 1, newQueue.length, 9).setValues(newQueue);
   }
+  var blockRows = writeAccrualsBlock_(targetKey, tabName, tidy.prevLabels);
 
   var flagged = 0;
   Object.keys(results).forEach(function (c) { results[c].lines.forEach(function (l) { if (l.amount == null || l.flag) flagged++; }); });
@@ -277,6 +279,8 @@ function buildMonth_(targetKey) {
   log.push(flagged + ' line(s) highlighted yellow need a price or a delivery count.');
   if (oldTab.carried || oldTab.skipped) log.push(oldTab.carried + ' item(s) from the old Accruals tab (not struck through) carried into this month' +
     (oldTab.skipped ? '; ' + oldTab.skipped + ' already billed on an earlier tab were skipped' : '') + '.');
+  if (tidy.deleted) log.push('Accruals tab: ' + tidy.deleted + ' struck-through row(s) from earlier months deleted.');
+  if (blockRows) log.push('Accruals tab: ' + blockRows + ' accrual line(s) listed at the top (struck = billed this month).');
   if (shootsSeeded) log.push(shootsSeeded + ' shoot installment(s) added to Accrual Queue.');
   return { summary: log.join('\n\n') };
 }
@@ -517,7 +521,7 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
   for (var i = 1; i < qv.length; i++) {
     if (String(qv[i][7]).trim() === 'Carried') seen[String(qv[i][5])] = { row: i + 1, note: String(qv[i][6]) };
   }
-  var newRows = [];
+  var newRows = [], strike = [];
   var section = null, lastJob = null, n = {};
   for (var r = 0; r < vals.length; r++) {
     var label = String(vals[r][0] || '').replace(/\s+/g, ' ').trim();
@@ -530,12 +534,14 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
     var isShip = /^shipping/i.test(label);
     var p = parseJobName(label);
     if (!isShip) lastJob = { label: label, p: p };
-    if (struck || amt === 0) continue; // struck = already billed; $0 = nothing to bill
+    if (struck) continue; // already billed
+    if (amt === 0) { strike.push(r + 1); continue; } // nothing to bill; struck so next month's run removes it
 
     var key = 'Accruals tab: ' + label + ' | ' + amt;
     n[key] = (n[key] || 0) + 1;
     if (n[key] > 1) key += ' #' + n[key]; // same text twice (e.g. two "Shipping 0")
     var prev = seen[key];
+    strike.push(r + 1);
     if (prev && prev.note.indexOf(tabName) < 0) { out.skipped++; continue; } // billed on an earlier tab
     if (!prev) newRows.push(['', label, amt, targetKey, section || '', key, 'Old Accruals tab row — carried to ' + tabName, 'Carried', '']);
 
@@ -567,7 +573,192 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
     out.carried++;
   }
   if (newRows.length) q.getRange(q.getLastRow() + 1, 1, newRows.length, 9).setValues(newRows);
+  // Strike through what moved into this month; the next month's run deletes struck rows.
+  if (strike.length) sh.getRangeList(strike.map(function (x) { return 'A' + x + ':C' + x; })).setFontLine('line-through');
+  out.struck = strike.length;
   return out;
+}
+
+/* ------------------------- Accruals tab upkeep ------------------------- */
+
+var ACC_TAB = 'Accruals';
+var ACC_TITLE = 'Accrued to later months — written by AAG Billing each build (change amounts on the Accrual Queue tab)';
+var ACC_END = 'End of AAG Billing accruals';
+var ACC_BLUE = '#b8cce4';
+
+// Rows above the shoot-sheet pictures / AutoFlyte note are the editable part of the tab.
+function accrualsRegionEnd_(vals) {
+  for (var i = 0; i < vals.length; i++) if (/shoot sheet|^subject:|autoflyte/i.test(String(vals[i][0]))) return i;
+  return vals.length;
+}
+function isAccHeader_(t) { return /^(tv|radio|digital|art|digital\/art|other)$/i.test(String(t).trim()); }
+
+/**
+ * Start of a build: removes the block the last build wrote at the top, deletes rows that
+ * were struck through in an earlier month, then tidies empty section headers and blank rows.
+ * Rows struck by an earlier build of this same month are un-struck so they are carried again.
+ */
+function prepareAccrualsTab_(tabName) {
+  var out = { deleted: 0, prevLabels: {} };
+  var ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(ACC_TAB);
+  if (!sh || sh.getLastRow() < 1) return out;
+
+  // 1. Last build's block.
+  var vals = sh.getRange(1, 1, sh.getLastRow(), 4).getValues();
+  var t = -1, e = -1;
+  for (var i = 0; i < vals.length; i++) {
+    if (String(vals[i][0]).trim() === ACC_TITLE && t < 0) t = i;
+    if (String(vals[i][0]).trim() === ACC_END && t >= 0) { e = i; break; }
+  }
+  if (t >= 0 && e >= t) {
+    var lastJob = '';
+    for (var j = t + 1; j < e; j++) {
+      var l = String(vals[j][0]).trim();
+      if (!l || isAccHeader_(l)) continue;
+      if (/^shipping/i.test(l)) out.prevLabels[lastJob + ' > ' + l] = 1; else { out.prevLabels[l] = 1; lastJob = l; }
+    }
+    sh.deleteRows(t + 1, e - t + 1);
+  }
+  if (sh.getLastRow() < 1) return out;
+
+  // 2. Struck-through rows.
+  var carriedHere = {};
+  var q = ss.getSheetByName(TAB_QUEUE);
+  if (q) q.getDataRange().getValues().forEach(function (r) {
+    if (String(r[7]).trim() === 'Carried' && String(r[6]).indexOf(tabName) >= 0) carriedHere[String(r[5]).replace(/ #\d+$/, '')] = 1;
+  });
+  var range = sh.getRange(1, 1, sh.getLastRow(), 4);
+  vals = range.getValues();
+  var fonts = range.getFontLines();
+  var stop = accrualsRegionEnd_(vals), del = [], unstrike = [];
+  for (var r = 0; r < stop; r++) {
+    var struck = fonts[r][0] === 'line-through' || fonts[r][2] === 'line-through';
+    if (!struck) continue;
+    var label = String(vals[r][0] || '').replace(/\s+/g, ' ').trim();
+    if (!label && vals[r][2] === '') { unstrike.push(r + 1); continue; } // empty row that only carries the format
+    if (carriedHere['Accruals tab: ' + label + ' | ' + vals[r][2]]) unstrike.push(r + 1); else del.push(r + 1);
+  }
+  unstrike.forEach(function (x) { sh.getRange(x, 1, 1, 3).setFontLine('none'); });
+  for (var d = del.length - 1; d >= 0; d--) sh.deleteRow(del[d]);
+  out.deleted = del.length;
+
+  // 3. Tidy: section headers with nothing under them, repeated blank rows, blank rows at the top.
+  if (del.length && sh.getLastRow() > 0) {
+    vals = sh.getRange(1, 1, sh.getLastRow(), 4).getValues();
+    stop = accrualsRegionEnd_(vals);
+    var blank = function (i) { return i >= stop || (!String(vals[i][0]).trim() && vals[i][2] === ''); };
+    var drop = [];
+    for (var k = 0; k < stop; k++) {
+      if (isAccHeader_(vals[k][0]) && vals[k][2] === '' && (blank(k + 1) || isAccHeader_(vals[k + 1] && vals[k + 1][0]))) drop.push(k);
+    }
+    var gone = {}; drop.forEach(function (k) { gone[k] = 1; });
+    var prevBlank = true; // drops blank rows at the very top too
+    for (var b = 0; b < stop; b++) {
+      if (gone[b]) continue;
+      var isBlank = blank(b);
+      if (isBlank && prevBlank) { gone[b] = 1; continue; }
+      prevBlank = isBlank;
+    }
+    Object.keys(gone).map(Number).sort(function (x, y) { return y - x; }).forEach(function (k) { sh.deleteRow(k + 1); });
+  }
+  return out;
+}
+
+/**
+ * End of a build: lists Accrual Queue lines at the top of the Accruals tab in that tab's
+ * style. Lines billed on this month's tab are struck through; lines owed to later months
+ * follow, with their month in column D. The block is rewritten on every build.
+ */
+function writeAccrualsBlock_(targetKey, tabName, prevLabels) {
+  var ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(ACC_TAB), q = ss.getSheetByName(TAB_QUEUE);
+  if (!sh || !q) return 0;
+  var items = [];
+  q.getDataRange().getValues().slice(1).forEach(function (r) {
+    var store = String(r[0]).trim().toUpperCase(), status = String(r[7]).trim(), month = normKey_(r[3]);
+    if (!store || !r[1]) return;
+    var now = status === 'Billed' && tabNameOf_(r[8]) === tabName;
+    var later = status === 'Open' && month > targetKey;
+    if (!now && !later) return;
+    items.push({ store: store, label: String(r[1]).trim(), amount: r[2] === '' ? '' : Number(r[2]), month: now ? targetKey : month,
+      section: isShootLine(r[1]) ? 'Other' : normSection_(r[4]), job: String(r[5] || r[1]), struck: now });
+  });
+  if (!items.length) return 0;
+
+  // Same AAG / shoot line for several stores at the same amount -> one row naming the stores.
+  var merged = [], byKey = {};
+  items.forEach(function (it) {
+    var shared = /^AAG\b/i.test(it.label) || isShootLine(it.label);
+    var k = shared ? [it.month, it.struck, it.label, it.amount, it.section].join('|') : null;
+    if (k && byKey[k]) { byKey[k].stores.push(it.store); return; }
+    var m = { store: shared ? 'AAG' : it.store, stores: [it.store], label: it.label, amount: it.amount, month: it.month,
+      section: it.section, job: shared ? it.label : it.job, struck: it.struck, shared: shared };
+    if (k) byKey[k] = m;
+    merged.push(m);
+  });
+  merged.forEach(function (m) {
+    if (m.shared && !/split|bill (across|evenly)/i.test(m.label)) m.label += ' (' + m.stores.join(', ') + ')';
+    else if (!m.shared && !/^shipping/i.test(m.label) && m.label.toUpperCase().indexOf(m.store) !== 0) m.label = m.store + ' - ' + m.label;
+  });
+  var secOrder = { 'TV': 0, 'Radio': 1, 'Digital/Art': 2, 'Other': 3 };
+  merged.sort(function (a, b) {
+    return (a.month < b.month ? -1 : a.month > b.month ? 1 : 0) ||
+      (a.store === b.store ? 0 : a.store === 'AAG' ? -1 : b.store === 'AAG' ? 1 : a.store < b.store ? -1 : 1) ||
+      (secOrder[a.section] - secOrder[b.section]) || (a.job < b.job ? -1 : a.job > b.job ? 1 : 0);
+  });
+  // Billed this month: only lines the last block listed as owed, so each shows struck once and
+  // is deleted next month. Shipping rows are matched together with the job line above them.
+  var lastJob = '', prevM = null;
+  merged.forEach(function (m) { // shipping with no job line above it: say whose shipping it is
+    if (/^shipping/i.test(m.label) && !(prevM && prevM.store === m.store && prevM.section === m.section && prevM.job === m.job)) {
+      var jm = String(m.job).match(/^([A-Z]+\s*\d+)/);
+      if (jm) m.label = jm[1] + ' ' + m.label;
+    }
+    prevM = m;
+  });
+  merged = merged.filter(function (m) {
+    var ship = /^shipping/i.test(m.label), key = ship ? lastJob + ' > ' + m.label : m.label;
+    if (!ship) lastJob = m.label;
+    if (m.amount === 0) return false;
+    return !m.struck || !!(prevLabels && prevLabels[key]);
+  });
+  if (!merged.length) return 0;
+
+  var rows = [[ACC_TITLE, '', '', '']], kind = ['title'], struck = [false];
+  var last = {};
+  merged.forEach(function (m) {
+    var abbr = MONTH_ABBR[parseMonthKey(m.month).m - 1];
+    if (last.month && last.month !== m.month) { rows.push(['', '', '', '']); kind.push('blank'); struck.push(false); last = {}; }
+    var perJob = m.section === 'TV' || m.section === 'Radio';
+    var groupKey = [m.month, m.store, m.section, perJob ? m.job : ''].join('|');
+    if (groupKey !== last.group && m.section !== 'Other') {
+      rows.push([m.section, '', '', '']); kind.push('header'); struck.push(false);
+    }
+    last = { month: m.month, group: groupKey };
+    rows.push([m.label, '', m.amount, abbr]);
+    kind.push(/^([A-Z]+\s*\d+ )?shipping/i.test(m.label) ? 'ship' : 'line'); struck.push(m.struck);
+  });
+  rows.push(['', '', '', '']); kind.push('blank'); struck.push(false);
+  rows.push([ACC_END, '', '', '']); kind.push('end'); struck.push(false);
+  rows.push(['', '', '', '']); kind.push('blank'); struck.push(false);
+
+  var n = rows.length;
+  sh.insertRowsBefore(1, n);
+  var block = sh.getRange(1, 1, n, 4);
+  block.clearFormat();
+  block.setValues(rows);
+  block.setFontFamily('Lato').setFontSize(12).setVerticalAlignment('middle');
+  sh.getRange(1, 1, n, 2).mergeAcross();
+  sh.getRange(1, 3, n, 1).setNumberFormat('"$"#,##0.00').setHorizontalAlignment('center');
+  sh.getRange(1, 4, n, 1).setNumberFormat('@').setHorizontalAlignment('center');
+  var pick = function (want) { var a = []; kind.forEach(function (k, i) { if (k === want) a.push('A' + (i + 1) + ':B' + (i + 1)); }); return a; };
+  sh.getRange(1, 1, 1, 4).setBackground('#ffff00').setFontWeight('bold');
+  var blue = pick('header').concat(pick('ship'));
+  if (blue.length) sh.getRangeList(blue).setBackground(ACC_BLUE).setFontWeight('bold').setHorizontalAlignment('center');
+  var end = kind.indexOf('end') + 1;
+  sh.getRange(end, 1, 1, 4).setFontStyle('italic').setFontColor('#888888').setFontSize(10);
+  var st = []; struck.forEach(function (x, i) { if (x) st.push('A' + (i + 1) + ':C' + (i + 1)); });
+  if (st.length) sh.getRangeList(st).setFontLine('line-through');
+  return merged.length;
 }
 
 /** (Older version, no longer used.) Rows whose month column says this month (e.g. 'DEC'). */
