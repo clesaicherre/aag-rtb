@@ -247,7 +247,7 @@ function buildMonth_(targetKey) {
   cfg.stores.forEach(function (s) {
     if (s.code === 'AAG') return;
     var mine = lines.filter(function (l) { return l.store === s.code; });
-    var fit = fitBudget(mine, s.budget, Number(cfg.settings.BUDGET_TOLERANCE || 500), Number(cfg.settings.MAX_INSTALLMENTS || 3));
+    var fit = fitBudget(mine, s.budget, 0, Number(cfg.settings.MAX_INSTALLMENTS || 3));
     results[s.code] = fit;
     fit.queued.forEach(function (q) {
       newQueue.push([s.code, q.line.label, q.line.amount, addMonths(targetKey, q.monthOffset), q.line.section,
@@ -274,8 +274,8 @@ function buildMonth_(targetKey) {
   var adjusted = Object.keys(results).filter(function (c) { return !/OVER/.test(results[c].status) && results[c].actions.length; });
   log.push(billedRows.length + ' accrual line(s) pulled into this month.');
   log.push(newQueue.length + ' line(s) moved to future months (see Accrual Queue).');
-  if (adjusted.length) log.push('Were over budget by more than $' + cfg.settings.BUDGET_TOLERANCE + ', now within it after moving lines to later months (TOTAL in yellow) — tell Jess: ' + adjusted.join(', '));
-  if (over.length) log.push('STILL over budget by more than $' + cfg.settings.BUDGET_TOLERANCE + ' (TOTAL in red) — notify Jess: ' + over.join(', '));
+  if (adjusted.length) log.push('Were over budget, now within it after moving lines to later months (TOTAL in yellow) — tell Jess: ' + adjusted.join(', '));
+  if (over.length) log.push('STILL over budget (TOTAL in red) — notify Jess: ' + over.join(', '));
   log.push(flagged + ' line(s) highlighted yellow need a price or a delivery count.');
   if (oldTab.carried || oldTab.skipped) log.push(oldTab.carried + ' item(s) from the old Accruals tab (not struck through) carried into this month' +
     (oldTab.skipped ? '; ' + oldTab.skipped + ' already billed on an earlier tab were skipped' : '') + '.');
@@ -868,8 +868,8 @@ function writeTab_(cfg, targetKey, tabName, aagLines, results, legacy) {
       sections(ls, true);
       st.light.push(push([]));
     }, 'TOTAL COST', function (a, b) { return '=SUM(D' + a + ':D' + b + ')'; });
-    // Red: still over the $500 limit (or no budget set). Yellow: the build moved lines to
-    // later months to get under the limit, so Jess should know.
+    // Red: still over budget (or no budget set). Yellow: the build moved lines to
+    // later months to get within budget, so Jess should know.
     var stillOver = res && /OVER/.test(res.status);
     if (stillOver) { st.over.push(tot); rows[tot - 1][5] = res.status + (res.actions.length ? ': ' + res.actions.join('; ') : ''); }
     else if (res && res.actions.length) { st.yellow.push(tot); rows[tot - 1][5] = res.status + ': ' + res.actions.join('; '); }

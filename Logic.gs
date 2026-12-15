@@ -225,7 +225,7 @@ function withInstallment(label, n, of) {
 }
 
 /**
- * Fits one store under budget + tolerance.
+ * Fits one store within its budget (tolerance is the allowed overage; 0 = none).
  *
  * lines: [{amount, deferrable, unit, label, ...}] — lines that share a `unit`
  *   (a job and its shipping) are split or moved together.
@@ -306,7 +306,7 @@ function fitBudget(lines, budget, tolerance, maxSplit) {
   return {
     lines: working, queued: queued, before: before, after: after, actions: actions,
     status: after > cap ? 'STILL OVER — notify Jess'
-      : 'Within limit after moving $' + round2(before - after).toFixed(2) + ' to later months (was $' +
+      : 'Within budget after moving $' + round2(before - after).toFixed(2) + ' to later months (was $' +
         round2(before - budget).toFixed(2) + ' over budget) — tell Jess'
   };
 }

@@ -31,7 +31,7 @@ front of the workbook. The tab uses the same layout as the tabs you build by han
    "all locations" from the name, or group words like *Upstate*, *RDU*, *AVL*, *Fort Myers*
    (set on **RTB Groups**). `BILL TO AAG` jobs go in the AAG block. An AAG job with no split
    noted goes in the AAG block, highlighted with "confirm with Jess".
-6. **Keeps each store within budget + $500.** If a store is over, it changes as little as it can:
+6. **Keeps each store within its budget.** If a store is over, it changes as little as it can:
    - First, it splits one of this month's jobs over 2 months.
    - If that isn't enough, it splits one job over 3 months.
    - If it's still over, it moves the largest job to next month and checks again.

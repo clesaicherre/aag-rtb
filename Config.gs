@@ -26,7 +26,6 @@ var DEFAULT_SETTINGS = [
   ['TOGGL_WINDOW_END_DAY', 23, '...through this day of the billing month (or today, if earlier)'],
   ['HOURS_ROUNDING', 0.25, 'Round art hours to the nearest...'],
   ['APPLY_WB_DISCOUNT', 'Yes', 'Take .25 hr (<=2 hrs) or .50 hr off the first WB job per store each month'],
-  ['BUDGET_TOLERANCE', 500, 'A store may go over budget by up to this amount'],
   ['MAX_INSTALLMENTS', 3, 'Never spread a job over more than this many months'],
   ['LEGACY_IMPORT_DONE', 'No', 'Set to Yes after the one-time import of open "n of m installs" lines']
 ];
