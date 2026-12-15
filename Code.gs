@@ -1,0 +1,743 @@
+/**
+ * AAG Real Time Billing — builds the monthly billing tab.
+ *
+ * Menu: AAG Billing
+ *   - Build billing month...      new tab at the front of the workbook
+ *   - Defer / split selected line  move or spread one line you pick
+ *   - Set API tokens...            Asana + Toggl tokens (kept in Script Properties)
+ *   - Create / refresh config tabs
+ */
+
+var SECTIONS = ['TV', 'Radio', 'Digital/Art', 'Other'];
+var YELLOW = '#fff2cc', RED = '#f4cccc', GREEN = '#d9ead3', GREY = '#efefef';
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('AAG Billing')
+    .addItem('Build billing month…', 'menuBuild')
+    .addItem('Defer / split selected line…', 'menuDeferSelected')
+    .addSeparator()
+    .addItem('Check Toggl time…', 'menuTogglCheck')
+    .addItem('Set API tokens…', 'menuSetTokens')
+    .addItem('Create / refresh config tabs', 'menuSetup')
+    .addToUi();
+}
+
+function menuSetup() {
+  ensureConfigTabs_();
+  SpreadsheetApp.getUi().alert('Config tabs are ready: RTB Config, RTB Stores, RTB Groups, RTB Recurring and Accrual Queue.\n\nCheck budgets on RTB Stores and fill in TOGGL_WORKSPACE_ID on RTB Config.');
+}
+
+function menuSetTokens() {
+  var ui = SpreadsheetApp.getUi(), props = PropertiesService.getScriptProperties();
+  var a = ui.prompt('Asana personal access token', 'Asana > My Settings > Apps > Developer apps > Create new token.\nLeave blank to keep the current one.', ui.ButtonSet.OK_CANCEL);
+  if (a.getSelectedButton() !== ui.Button.OK) return;
+  if (a.getResponseText().trim()) props.setProperty('ASANA_TOKEN', a.getResponseText().trim());
+  var t = ui.prompt('Toggl API token', 'Toggl > Profile settings > API Token.\nLeave blank to keep the current one.', ui.ButtonSet.OK_CANCEL);
+  if (t.getSelectedButton() !== ui.Button.OK) return;
+  if (t.getResponseText().trim()) props.setProperty('TOGGL_TOKEN', t.getResponseText().trim());
+  ui.alert('Saved. Tokens are stored with the script, not in the sheet.');
+}
+
+function menuBuild() {
+  var ui = SpreadsheetApp.getUi();
+  ensureConfigTabs_();
+  var now = new Date();
+  var def = monthKey(now.getFullYear(), now.getMonth() + 1);
+  var r = ui.prompt('Build billing month', 'Which month? (YYYY-MM)', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  var key = r.getResponseText().trim() || def;
+  if (!/^\d{4}-\d{2}$/.test(key)) { ui.alert('Please use the form YYYY-MM, e.g. ' + def); return; }
+
+  var name = tabNameFor(key);
+  var ss = SpreadsheetApp.getActive();
+  if (ss.getSheetByName(name)) {
+    var ok = ui.alert('"' + name + '" already exists', 'Replace it? Queue items it billed will be reopened first.', ui.ButtonSet.YES_NO);
+    if (ok !== ui.Button.YES) return;
+    reopenQueueFor_(name);
+    ss.deleteSheet(ss.getSheetByName(name));
+  }
+  progress_('Starting "' + name + '"… you can keep working; this box updates as it goes.');
+  var result;
+  try {
+    result = buildMonth_(key);
+  } catch (e) {
+    progress_('Stopped: ' + e.message, 10);
+    throw e;
+  }
+  progress_('Finished "' + name + '".', 5);
+  ui.alert('Done: "' + name + '"', result.summary, ui.ButtonSet.OK);
+}
+
+/** Small status box in the bottom-right corner of the sheet while a build runs. */
+function progress_(msg, seconds) {
+  try { SpreadsheetApp.getActive().toast(msg, 'AAG Billing', seconds || -1); } catch (e) {}
+}
+
+/* --------------------------------------------------------------------- */
+
+function buildMonth_(targetKey) {
+  reopenQueueFor_(tabNameFor(targetKey)); // anything marked billed on this tab is billed again by this build
+  var budgetsSet = applyBudgetUpdate_();
+  var cfg = loadConfig_();
+  var log = [];
+  if (budgetsSet) log.push('Monthly budgets updated on RTB Stores for ' + budgetsSet + ' stores.');
+  var imported = importLegacyInstallments_(cfg);
+  var shootsSeeded = seedShoots_();
+  if (imported) log.push(imported + ' open installments carried over from the last month tab into Accrual Queue.');
+
+  var lines = [];    // store lines
+  var aagLines = []; // AAG block lines
+
+  // 1. Accruals owed to this month or earlier
+  progress_('Step 1 of 6: pulling accruals from Accrual Queue and the old Accruals tab…');
+  var queue = readQueue_();
+  var billedRows = [];
+  queue.forEach(function (q) {
+    if (q.status !== 'Open' || !q.month || q.month > targetKey) return;
+    var store = cfg.aliases[q.store] || q.store;
+    if (!cfg.storeByCode[store]) { log.push('Accrual for unknown store "' + q.store + '" skipped: ' + q.item); return; }
+    var l = { store: store, shared: /^AAG\b/i.test(q.item) && !isShootLine(q.item), section: isShootLine(q.item) ? 'Other' : normSection_(q.section), unit: 'Q:' + (q.job || q.item), label: q.item,
+      amount: q.amount, deferrable: false, source: 'Accrual', note: q.month < targetKey ? 'Accrued from ' + q.month : 'Accrual' };
+    if (store === 'AAG') aagLines.push(l); else lines.push(l);
+    billedRows.push(q.row);
+  });
+
+  // 1b. Old free-form Accruals tab: every row not struck through
+  var oldTab = carryOldAccruals_(cfg, targetKey, lines, aagLines);
+
+  cfg.recurring.forEach(function (rc) {
+    if (rc.first && rc.first > targetKey) return;
+    if (rc.last && rc.last < targetKey) return;
+    lines.push({ store: cfg.aliases[rc.store] || rc.store, section: normSection_(rc.section), unit: 'R:' + rc.label,
+      label: rc.label, amount: rc.amount, deferrable: false, source: 'Recurring' });
+  });
+
+  // 3. TV and Radio from Asana
+  progress_('Step 2 of 6: reading TV and Radio projects in Asana…');
+  var ws = asanaWorkspace_(cfg);
+  var projects = resolveProjects_(cfg, ws, targetKey);
+  var excluded = String(cfg.settings.EXCLUDE_BILLING_STATUSES || '').split(',').map(function (s) { return s.trim().toLowerCase(); }).filter(String);
+  var keep = function (t) {
+    var st = String(customValue_(t, String(cfg.settings.ASANA_BILLING_STATUS_FIELD)) || '').toLowerCase();
+    return excluded.indexOf(st) < 0;
+  };
+
+  var distUsed = {}; // request form + TV/Radio -> job already charged its distribution
+  ['TV', 'Radio'].forEach(function (kind) {
+    var tasks = asanaTasksForMonth_(cfg, ws, projects[kind.toUpperCase()], targetKey).filter(keep);
+    tasks.forEach(function (t, ti) {
+      progress_('Step 2 of 6: ' + kind + ' ' + (ti + 1) + ' of ' + tasks.length + ' — ' + t.name);
+      var p = parseJobName(t.name);
+      var first = String(t.name).split(/\s+/)[0].toUpperCase();
+      if (!p) {
+        if (cfg.storeByCode[first] || cfg.aliases[first]) {
+          addJob_(cfg, lines, aagLines, resolvePayer(first, t.name, cfg), kind, 'T:' + t.gid,
+            [{ label: t.name, amount: null, flag: 'No job number in Asana name — price manually' }]);
+        }
+        return;
+      }
+      var payer = resolvePayer(p.prefix, t.name, cfg);
+      if (payer.kind === 'none') return;
+
+      var req = null;
+      try { req = readRequestDoc_(t.gid); } catch (e) { req = null; }
+      var types = (req && req.types) || {};
+      if (p.prefix === 'AAG') payer = resolvePayer(p.prefix, t.name, cfg, req && req.billingNote);
+
+      // Spots: a single-spot name (NAS 2589-30-26), else the request form's JOB NUMBERS
+      // within this task's range (TGR 3806-3807), else subtasks ending in ":".
+      var spots = [];
+      if (p.len) spots.push({ label: t.name, len: p.len });
+      else {
+        var lo = Number(p.job), hi = Number(p.rangeEnd || p.job);
+        ((req && req.spots) || []).forEach(function (sp) {
+          var n = Number(sp.job);
+          if (n >= lo && n <= hi && !spots.some(function (x) { return x.job === sp.job; })) spots.push({ label: sp.label, len: sp.len, job: sp.job });
+        });
+        if (!spots.length) {
+          var seen = {};
+          asanaSubtasks_(t.gid).forEach(function (s) {
+            var sp = parseSpotSubtask(s.name);
+            if (sp && !seen[sp.job]) { seen[sp.job] = 1; spots.push({ label: sp.label, len: sp.len, job: sp.job }); }
+          });
+        }
+      }
+      var items = [];
+      if (!spots.length) items.push({ label: t.name, amount: null, flag: 'Spots not found on request form or in subtasks — price manually' });
+      spots.forEach(function (sp) {
+        var job = (/\b(\d{4})-/.exec(sp.label) || [])[1];
+        var formType = types[job];
+        var pr = /^xx$/i.test(sp.len) ? { amount: null, flag: 'Length is XX — price manually' }
+          : (kind === 'TV' ? priceTvSpot(sp.label, sp.len, cfg.rates, formType) : priceRadioSpot(sp.label, sp.len, cfg.rates));
+        var note = pr.kind ? (pr.kind === 'Rev V Only' ? 'Rev V Only' : ':' + Number(sp.len) + ' ' + pr.kind) : '';
+        if (formType) note += ' (form: ' + formType + ')';
+        items.push({ label: sp.label, amount: pr.amount, flag: pr.flag, note: note });
+      });
+      // Shipping: DISTRIBUTION on the request form (TV/AMPLIFI/DROPBOX for TV, RADIO UPLOAD for Radio),
+      // else the Asana "Deliveries" field, else highlighted for a manual count.
+      var shipRate = kind === 'TV' ? cfg.rates.RATE_TV_SHIP : cfg.rates.RATE_RADIO_SHIP;
+      var distName = kind === 'TV' ? 'TV/Amplifi/Dropbox' : 'Radio Upload';
+      var formQty = req && !req.error && req.found ? req.dist[kind === 'TV' ? 'tv' : 'radio'] : undefined;
+      var deliveries = customValue_(t, new RegExp('^' + String(cfg.settings.DELIVERIES_FIELD_NAME || 'Deliveries'), 'i'));
+      var distKey = req && req.docId ? req.docId + ':' + kind : null;
+      if (distKey && distUsed[distKey]) {
+        items.push({ label: 'Shipping', amount: 0, note: 'Distribution on this request form already billed with ' + distUsed[distKey] });
+      } else if (typeof formQty === 'number') {
+        if (distKey) distUsed[distKey] = t.name;
+        items.push({ label: 'Shipping', amount: formQty * shipRate, note: formQty + ' x $' + shipRate + ' (' + distName + ' on request form)' });
+      } else if (typeof deliveries === 'number') {
+        items.push({ label: 'Shipping', amount: deliveries * shipRate, note: deliveries + ' x $' + shipRate });
+      } else {
+        var why = !req ? 'No request form attached' : req.error ? req.error : distName + ' is blank on the request form';
+        items.push({ label: 'Shipping', amount: null, flag: why + ' — enter # of deliveries x $' + shipRate });
+      }
+      addJob_(cfg, lines, aagLines, payer, kind, 'T:' + t.gid, items, payer.flag);
+    });
+  });
+
+  // 4. Art from Toggl hours
+  progress_('Step 3 of 6: reading Art projects and request forms…');
+  var art = buildArt_(cfg, ws, projects, targetKey, keep, log);
+  art.forEach(function (j) { addJob_(cfg, lines, aagLines, j.payer, 'Digital/Art', 'A:' + j.key, j.items, j.payer.flag); });
+
+  // 5. Fit each store under budget
+  progress_('Step 4 of 6: fitting each store under its budget…');
+  var results = {};
+  var newQueue = [];
+  cfg.stores.forEach(function (s) {
+    if (s.code === 'AAG') return;
+    var mine = lines.filter(function (l) { return l.store === s.code; });
+    var fit = fitBudget(mine, s.budget, Number(cfg.settings.BUDGET_TOLERANCE || 500), Number(cfg.settings.MAX_INSTALLMENTS || 3));
+    results[s.code] = fit;
+    fit.queued.forEach(function (q) {
+      newQueue.push([s.code, q.line.label, q.line.amount, addMonths(targetKey, q.monthOffset), q.line.section,
+        q.line.unit, q.n ? 'Installment ' + q.n + ' of ' + q.of + ' (over budget in ' + targetKey + ')' : 'Moved — over budget in ' + targetKey, 'Open', '']);
+    });
+  });
+
+  // 7. Write the tab, then update the queue
+  progress_('Step 5 of 6: writing the "' + tabNameFor(targetKey) + '" tab…');
+  var tabName = tabNameFor(targetKey);
+  var legacy = [];
+  writeTab_(cfg, targetKey, tabName, aagLines, results, legacy);
+  progress_('Step 6 of 6: updating Accrual Queue…');
+  markQueueBilled_(billedRows, tabName);
+  if (newQueue.length) {
+    var q = SpreadsheetApp.getActive().getSheetByName(TAB_QUEUE);
+    q.getRange(q.getLastRow() + 1, 1, newQueue.length, 9).setValues(newQueue);
+  }
+
+  var flagged = 0;
+  Object.keys(results).forEach(function (c) { results[c].lines.forEach(function (l) { if (l.amount == null || l.flag) flagged++; }); });
+  var over = Object.keys(results).filter(function (c) { return results[c].actions.length || /OVER/.test(results[c].status); });
+  log.push(billedRows.length + ' accrual line(s) pulled into this month.');
+  log.push(newQueue.length + ' line(s) moved to future months (see Accrual Queue).');
+  if (over.length) log.push('Over budget by more than $' + cfg.settings.BUDGET_TOLERANCE + ' — notify Jess: ' + over.join(', '));
+  log.push(flagged + ' line(s) highlighted yellow need a price or a delivery count.');
+  if (oldTab.carried || oldTab.skipped) log.push(oldTab.carried + ' item(s) from the old Accruals tab (not struck through) carried into this month' +
+    (oldTab.skipped ? '; ' + oldTab.skipped + ' already billed on an earlier tab were skipped' : '') + '.');
+  if (shootsSeeded) log.push(shootsSeeded + ' shoot installment(s) added to Accrual Queue.');
+  return { summary: log.join('\n\n') };
+}
+
+/** Adds a job's lines to the right store(s), splitting shared AAG jobs into equal shares. */
+function addJob_(cfg, lines, aagLines, payer, section, unit, items, flag) {
+  if (payer.kind === 'store') {
+    items.forEach(function (it) {
+      lines.push({ store: payer.shares[0], section: section, unit: unit, label: it.label, amount: it.amount,
+        deferrable: true, flag: it.flag || flag, note: it.note, source: 'Asana' });
+    });
+    return;
+  }
+  if (payer.kind === 'aag') {
+    items.forEach(function (it) {
+      aagLines.push({ store: 'AAG', section: section, unit: unit, label: it.label, amount: it.amount, billToAag: !flag,
+        flag: it.flag || flag, note: it.note });
+    });
+    return;
+  }
+  // shared job
+  var counts = shareCounts(payer.shares, cfg);
+  var nShares = payer.shares.length;
+  var who = payer.group ? payer.group + ' (' + payer.shares.join(', ') + ')' : payer.shares.join(', ');
+  // Show the split in the line name (as on past tabs) when it came from the form or the default.
+  var suffix = payer.source === 'form' ? ' (Bill across ' + payer.shares.join(', ') + ')'
+    : payer.source === 'default' ? ' (Split between all locations)' : '';
+  var why = payer.source === 'form' ? ' — from request form billing notes'
+    : payer.source === 'default' ? ' — no split noted, so split across all stores' : '';
+  items.forEach(function (it) {
+    if (suffix && !/split|bill (across|evenly)/i.test(it.label)) it = Object.assign({}, it, { label: it.label + suffix });
+    var share = it.amount == null ? null : round2(it.amount / nShares);
+    aagLines.push({ store: 'AAG', section: section, unit: unit, label: it.label, amount: share, full: it.amount,
+      flag: it.flag, note: 'Split ' + nShares + ' ways: ' + who + why });
+    Object.keys(counts).forEach(function (store) {
+      if (!cfg.storeByCode[store]) return;
+      lines.push({ store: store, section: section, unit: unit + ':' + store, label: it.label + (counts[store] > 1 ? ' (x' + counts[store] + ' shares)' : ''),
+        amount: share == null ? null : round2(share * counts[store]), deferrable: false, flag: it.aagOnlyFlag ? null : it.flag,
+        note: 'Shared: ' + who, source: 'Asana', shared: true });
+    });
+  });
+}
+
+/** Art jobs: Toggl hours in the billing window, named from Asana. */
+function togglWindow_(cfg, targetKey) {
+  var k = parseMonthKey(targetKey);
+  var prev = parseMonthKey(addMonths(targetKey, -1));
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  var start = prev.y + '-' + pad(prev.m) + '-' + pad(Number(cfg.settings.TOGGL_WINDOW_START_DAY || 24));
+  var endDate = new Date(k.y, k.m - 1, Number(cfg.settings.TOGGL_WINDOW_END_DAY || 23));
+  var today = new Date();
+  if (today < endDate) endDate = today;
+  return { start: start, end: Utilities.formatDate(endDate, Session.getScriptTimeZone(), 'yyyy-MM-dd') };
+}
+
+// AAG Billing > Check Toggl time… : lists every Toggl entry the build would see, on a "Toggl Check" tab.
+function menuTogglCheck() {
+  var ui = SpreadsheetApp.getUi();
+  ensureConfigTabs_();
+  var now = new Date();
+  var r = ui.prompt('Check Toggl time', 'Which billing month? (YYYY-MM)', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  var key = r.getResponseText().trim() || monthKey(now.getFullYear(), now.getMonth() + 1);
+  var cfg = loadConfig_();
+  var w = togglWindow_(cfg, key);
+  var t = togglHoursByJob_(cfg, w.start, w.end);
+  var ss = SpreadsheetApp.getActive();
+  var sh = ss.getSheetByName('Toggl Check') || ss.insertSheet('Toggl Check', ss.getNumSheets());
+  sh.clear();
+  var total = t.all.reduce(function (a, e) { return a + e.hours; }, 0);
+  var rows = [['Toggl ' + w.start + ' to ' + w.end + ': ' + t.all.length + ' entries, ' + total.toFixed(2) + ' hrs, ' + t.pages + ' page(s) read', '', '', '', '', ''],
+    ['Date', 'Who', 'Description', 'Project (archived included)', 'Hours', 'Job number found']];
+  t.all.sort(function (a, b) { return (a.job || 'zzz').localeCompare(b.job || 'zzz') || a.date.localeCompare(b.date); })
+    .forEach(function (e) { rows.push([e.date, String(e.user), e.description, e.project, Math.round(e.hours * 100) / 100, e.job || 'NONE — not billed']); });
+  sh.getRange(1, 1, rows.length, 6).setValues(rows);
+  sh.getRange(1, 1, 2, 6).setFontWeight('bold');
+  sh.autoResizeColumns(1, 6);
+  ss.setActiveSheet(sh);
+}
+
+// Art: hours and deployments come from each Asana Art task's request form (Google Doc):
+//   (DESIGN + DEVELOPMENT [+ CONQUEST + FLASH/DEV]) x hourly rate,
+//   EB Conquest + EB CRM boxes = deployments (first one each month per store is free),
+//   Animate/WBV box = animated banners at RATE_ANIMATED each.
+// Toggl is only used when a task has no form or the form has no hours.
+function buildArt_(cfg, ws, projects, targetKey, keep, log) {
+  var w = togglWindow_(cfg, targetKey);
+  var toggl = null;
+  var getToggl = function () {
+    if (toggl) return toggl;
+    try { toggl = togglHoursByJob_(cfg, w.start, w.end); log.push('Toggl hours (backup for jobs without a form): ' + w.start + ' to ' + w.end + '.'); }
+    catch (e) { toggl = { byJob: {}, unmatched: [] }; log.push('Toggl not read: ' + e.message); }
+    return toggl;
+  };
+  var togglHours = function (j) {
+    var t = getToggl().byJob, h = 0;
+    Object.keys(t).forEach(function (k) { if (t[k].job === j.job && (!t[k].prefix || t[k].prefix === j.prefix)) h += t[k].hours; });
+    return h;
+  };
+
+  var isOurs = function (prefix) { return prefix && (prefix === 'AAG' || cfg.storeByCode[prefix] || cfg.aliases[prefix]); };
+  var jobs = [];
+  asanaTasksForMonth_(cfg, ws, projects.ART, targetKey).filter(keep).forEach(function (t) {
+    var p = parseJobName(t.name);
+    if (p && isOurs(p.prefix)) jobs.push({ gid: t.gid, job: p.job, prefix: p.prefix, name: t.name, artType: p.artType });
+  });
+  jobs.sort(function (a, b) { return a.job.localeCompare(b.job); });
+
+  var step = Number(cfg.settings.HOURS_ROUNDING || 0.25);
+  var rate = cfg.rates.RATE_ART_HOUR || 80;
+  var deployRate = cfg.rates.RATE_EB_DEPLOY || 175;
+  var animRate = cfg.rates.RATE_ANIMATED || 50;
+  var wbDone = {}, freeUsed = {}, out = [], forms = 0, noForm = 0;
+
+  jobs.forEach(function (j, ji) {
+    progress_('Step 3 of 6: Art ' + (ji + 1) + ' of ' + jobs.length + ' — ' + j.name);
+    if (resolvePayer(j.prefix, j.name, cfg).kind === 'none') return;
+    var req = null;
+    try { req = readRequestDoc_(j.gid); } catch (e) { req = { error: e.message }; }
+    var payer = resolvePayer(j.prefix, j.name, cfg, req && req.billingNote);
+    var storeKey = payer.kind === 'store' ? payer.shares[0] : 'AAG';
+
+    var hours, source, flag = null, deploys = 0, anim = 0, notes = [];
+    if (req && !req.error && req.found) {
+      forms++;
+      hours = req.totalHours;
+      deploys = (req.qty.ebConquest || 0) + (req.qty.ebCrm || 0);
+      anim = req.qty.animate || 0;
+      var hs = req.hours, parts = [];
+      if (hs.design) parts.push('Design ' + hs.design);
+      if (hs.development) parts.push('Dev ' + hs.development);
+      if (hs.conquest) parts.push('Conquest ' + hs.conquest);
+      if (hs.flash) parts.push('Flash/Dev ' + hs.flash);
+      source = 'Request form: ' + (parts.join(' + ') || 'no hours');
+      if (!hours) {
+        hours = roundHours(togglHours(j), step);
+        source += hours ? '; ' + hours + ' hrs from Toggl' : '';
+        if (!hours && !deploys && !anim) flag = 'No hours on request form or in Toggl — price manually';
+        else if (!hours) flag = 'No design hours on request form — confirm';
+      }
+    } else {
+      noForm++;
+      hours = roundHours(togglHours(j), step);
+      source = (req && req.error ? req.error : 'No request form attached in Asana') + (hours ? '; ' + hours + ' hrs from Toggl' : '');
+      if (j.artType === 'EB') deploys = 1;
+      flag = hours ? 'No request form — hours from Toggl, confirm' : 'No request form and no Toggl time — price manually';
+    }
+    notes.push(source);
+
+    var label = j.name;
+    if (j.artType === 'WB' && hours > 0 && /^y/i.test(String(cfg.settings.APPLY_WB_DISCOUNT)) && payer.kind === 'store' && !wbDone[storeKey]) {
+      var off = wbDiscountHours(hours);
+      hours = Math.max(0, hours - off);
+      label += ' (' + off.toFixed(2).replace(/^0/, '') + ' WM Discount)';
+      notes.push('less ' + off + ' hr complimentary banner credit');
+      wbDone[storeKey] = true;
+    }
+    var amount = hours * rate;
+    if (deploys) {
+      var free = (payer.kind === 'store' && !freeUsed[storeKey]) ? 1 : 0;
+      if (free) { freeUsed[storeKey] = true; label += ' - 1 Free EB Deployment'; }
+      var charged = deploys - free;
+      amount += charged * deployRate;
+      notes.push(deploys + ' deployment' + (deploys > 1 ? 's' : '') + (free ? ' (1 free)' : '') + (charged ? ' = ' + charged + ' x $' + deployRate : ''));
+    }
+    notes.unshift(hours + ' hrs x $' + rate);
+    var items = [{ label: label, amount: (amount || flag) ? round2(amount) : 0, note: notes.join('; '), flag: flag }];
+    if (anim) items.push({ label: j.name + ' - ' + anim + 'x Animated Banners', amount: round2(anim * animRate), note: anim + ' x $' + animRate });
+    out.push({ key: j.prefix + '-' + j.job, payer: payer, items: items });
+  });
+
+  log.push('Art: ' + forms + ' job(s) priced from request forms' + (noForm ? ', ' + noForm + ' without a form (highlighted).' : '.'));
+  if (toggl && toggl.unmatched.length) {
+    var hrs = toggl.unmatched.reduce(function (a, u) { return a + u.hours; }, 0);
+    log.push(toggl.unmatched.length + ' Toggl entries (' + hrs.toFixed(2) + ' hrs) have no job number.');
+  }
+  return out;
+}
+
+/* ----------------------------- Queue ----------------------------- */
+
+function readQueue_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(TAB_QUEUE);
+  var vals = sh.getDataRange().getValues();
+  var out = [];
+  for (var i = 1; i < vals.length; i++) {
+    var r = vals[i];
+    if (!r[0] && !r[1]) continue;
+    out.push({ row: i + 1, store: String(r[0]).trim().toUpperCase(), item: String(r[1]), amount: r[2] === '' ? null : Number(r[2]),
+      month: normKey_(r[3]), section: r[4], job: String(r[5] || ''), status: String(r[7] || 'Open').trim() || 'Open' });
+  }
+  return out;
+}
+
+function markQueueBilled_(rows, tabName) {
+  var sh = SpreadsheetApp.getActive().getSheetByName(TAB_QUEUE);
+  sh.getRange('I:I').setNumberFormat('@'); // keep "December 26" as text, not a date
+  rows.forEach(function (r) { sh.getRange(r, 8, 1, 2).setValues([['Billed', tabName]]); });
+}
+
+// "Billed on tab" may hold text ("December 26") or a date Sheets made from it (12/26/2026).
+function tabNameOf_(v) {
+  if (Object.prototype.toString.call(v) === '[object Date]') return MONTH_NAMES[v.getMonth()] + ' ' + v.getDate();
+  return String(v || '').trim();
+}
+
+function reopenQueueFor_(tabName) {
+  var sh = SpreadsheetApp.getActive().getSheetByName(TAB_QUEUE);
+  if (!sh) return;
+  var vals = sh.getDataRange().getValues();
+  for (var i = vals.length - 1; i >= 1; i--) {
+    if (tabNameOf_(vals[i][8]) === tabName) sh.getRange(i + 1, 8, 1, 2).setValues([['Open', '']]);
+    // Lines this tab pushed into later months are removed; the rebuild recreates them.
+    if (/over budget in /.test(String(vals[i][6])) && String(vals[i][6]).indexOf(monthKeyFromTabName(tabName)) >= 0 && String(vals[i][7]) === 'Open') {
+      sh.deleteRow(i + 1);
+    }
+  }
+}
+
+/**
+ * Old free-form "Accruals" tab. Every row with an amount that is NOT struck through is
+ * billed in the month being built. Struck-through rows are treated as already billed.
+ * The shoot sheets further down (pictures) are handled through Accrual Queue instead.
+ * Each carried row is logged once in Accrual Queue (status "Carried"), so it is not
+ * billed again next month even if nobody strikes it through.
+ */
+function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
+  var out = { carried: 0, skipped: 0 };
+  var ss = SpreadsheetApp.getActive();
+  var sh = ss.getSheetByName('Accruals');
+  if (!sh || sh.getLastRow() < 1) return out;
+  var tabName = tabNameFor(targetKey);
+  var range = sh.getRange(1, 1, sh.getLastRow(), 4);
+  var vals = range.getValues(), fonts = range.getFontLines();
+
+  // What was carried before: job key -> the tab it went to.
+  var q = ss.getSheetByName(TAB_QUEUE), qv = q.getDataRange().getValues(), seen = {};
+  for (var i = 1; i < qv.length; i++) {
+    if (String(qv[i][7]).trim() === 'Carried') seen[String(qv[i][5])] = { row: i + 1, note: String(qv[i][6]) };
+  }
+  var newRows = [];
+  var section = null, lastJob = null, n = {};
+  for (var r = 0; r < vals.length; r++) {
+    var label = String(vals[r][0] || '').replace(/\s+/g, ' ').trim();
+    var amt = vals[r][2];
+    if (/shoot sheet|^subject:|autoflyte/i.test(label)) break; // shoot pictures and reminders start here
+    if (!label && amt === '') { section = null; lastJob = null; continue; }
+    if (/^(tv|radio|digital|art|digital\/art)$/i.test(label)) { section = normSection_(label); lastJob = null; continue; }
+    if (typeof amt !== 'number' || !label) continue;
+    var struck = fonts[r][0] === 'line-through' || fonts[r][2] === 'line-through';
+    var isShip = /^shipping/i.test(label);
+    var p = parseJobName(label);
+    if (!isShip) lastJob = { label: label, p: p };
+    if (struck) continue;
+
+    var key = 'Accruals tab: ' + label + ' | ' + amt;
+    n[key] = (n[key] || 0) + 1;
+    if (n[key] > 1) key += ' #' + n[key]; // same text twice (e.g. two "Shipping 0")
+    var prev = seen[key];
+    if (prev && prev.note.indexOf(tabName) < 0) { out.skipped++; continue; } // billed on an earlier tab
+    if (!prev) newRows.push(['', label, amt, targetKey, section || '', key, 'Old Accruals tab row — carried to ' + tabName, 'Carried', '']);
+
+    var jp = isShip ? (lastJob && lastJob.p) : p;
+    var prefix = jp ? jp.prefix : String(label.split(/\s+/)[0]).toUpperCase();
+    var sec = section || (p && p.artType ? 'Digital/Art' : p && p.len ? 'TV' : 'Other');
+    var payer = resolvePayer(prefix, label + (isShip && lastJob ? ' ' + lastJob.label : ''), cfg);
+    if (payer.kind === 'none') {
+      payer = { kind: 'aag', shares: [], flag: 'From old Accruals tab — store not recognised, place by hand' };
+    }
+    var item = { label: label, amount: amt, note: 'From old Accruals tab' + (vals[r][3] ? ' (' + vals[r][3] + ')' : '') };
+    if (payer.kind === 'store') {
+      lines.push({ store: payer.shares[0], section: sec, unit: 'O:' + key, label: label, amount: amt,
+        deferrable: false, note: item.note, source: 'Accrual', shared: prefix === 'AAG' });
+    } else if (payer.kind === 'aag') {
+      aagLines.push({ store: 'AAG', section: sec, unit: 'O:' + key, label: label, amount: amt, billToAag: !payer.flag,
+        flag: payer.flag, note: item.note });
+    } else {
+      // A split AAG line. Amounts with cents (496.67) were already written as one store's share.
+      var cents = Math.round(amt * 100) % 100 !== 0;
+      if (cents) {
+        var full = amt * payer.shares.length;
+        item.amount = Math.abs(full - Math.round(full)) < 0.05 ? Math.round(full) : round2(full); // 496.67 x 3 -> 1490
+      }
+      item.aagOnlyFlag = true;
+      item.flag = 'From old Accruals tab — check the split (' + (cents ? amt + ' read as each store\'s share' : amt + ' read as the full cost') + ')';
+      addJob_(cfg, lines, aagLines, payer, sec, 'O:' + key, [item]);
+    }
+    out.carried++;
+  }
+  if (newRows.length) q.getRange(q.getLastRow() + 1, 1, newRows.length, 9).setValues(newRows);
+  return out;
+}
+
+/** (Older version, no longer used.) Rows whose month column says this month (e.g. 'DEC'). */
+function readLegacyAccruals_(targetKey) {
+  var sh = SpreadsheetApp.getActive().getSheetByName('Accruals');
+  if (!sh) return [];
+  var m = parseMonthKey(targetKey).m - 1;
+  var tags = [MONTH_ABBR[m], MONTH_NAMES[m].toUpperCase()];
+  return sh.getDataRange().getValues().filter(function (r) {
+    return r[0] && typeof r[2] === 'number' && tags.indexOf(String(r[3]).trim().toUpperCase()) >= 0;
+  }).map(function (r) { return { label: String(r[0]).trim(), amount: r[2] }; });
+}
+
+function normSection_(s) {
+  s = String(s || '').toLowerCase();
+  if (/^tv/.test(s)) return 'TV';
+  if (/radio/.test(s)) return 'Radio';
+  if (/digital|art|wb|eb/.test(s)) return 'Digital/Art';
+  return 'Other';
+}
+
+/* ----------------------------- Writer ----------------------------- */
+
+// Colours and sizes copied from the November 26 tab.
+var FMT = { title: '#ffff00', header: '#dbe5f1', bar: '#b8cce4', light: '#e2eef1', font: 'Lato', size: 13 };
+
+function writeTab_(cfg, targetKey, tabName, aagLines, results, legacy) {
+  var ss = SpreadsheetApp.getActive();
+  var sh = ss.insertSheet(tabName, 0);
+  var monthName = MONTH_NAMES[parseMonthKey(targetKey).m - 1];
+  var rows = [];
+  var st = { title: [], header: [], bar: [], light: [], total: [], yellow: [], over: [], blocks: [] };
+  var push = function (r) { while (r.length < 6) r.push(''); rows.push(r); return rows.length; };
+  var note = function (l) { return [l.note, l.flag].filter(Boolean).join(' — '); };
+  var summary = [];
+
+  // One block = yellow title, header row, client name down column A, lines, total row.
+  function block(title, client, body, totalLabel, totalFormula) {
+    var t = push([title]); st.title.push(t);
+    st.header.push(push(['Client', 'Job Number/ ISCI Code', 'Theme', 'Cost']));
+    var first = rows.length + 1;
+    body();
+    var tot = push(['', totalLabel, '', totalFormula(first, rows.length)]);
+    st.total.push(tot);
+    rows[first - 1][0] = client;
+    st.blocks.push({ title: t, first: first, last: tot });
+    push([]);
+    return tot;
+  }
+  function line(l) {
+    var shipping = /^shipping|^translation/i.test(l.label);
+    var rn = push(['', l.label, '', l.amount == null ? '' : l.amount, l.full == null ? '' : l.full, note(l)]);
+    if (shipping) st.bar.push(rn);
+    else if (l.section === 'Other') st.light.push(rn);
+    if (l.amount == null || l.flag) st.yellow.push(rn);
+    return rn;
+  }
+  function sections(ls, grouped) {
+    SECTIONS.forEach(function (sec) {
+      var secLines = ls.filter(function (l) { return l.section === sec; });
+      if (!secLines.length) return;
+      // AAG jobs split across several stores go first in each section.
+      secLines = secLines.filter(function (l) { return l.shared; }).concat(secLines.filter(function (l) { return !l.shared; }));
+      if (sec === 'Other') { secLines.forEach(line); return; }
+      var units = [];
+      secLines.forEach(function (l) { if (units.indexOf(l.unit) < 0) units.push(l.unit); });
+      var perJob = grouped && (sec === 'TV' || sec === 'Radio');
+      if (!perJob) st.bar.push(push(['', sec]));
+      units.forEach(function (u) {
+        if (perJob) st.bar.push(push(['', sec]));
+        secLines.filter(function (l) { return l.unit === u; }).forEach(line);
+      });
+    });
+  }
+
+  // Anderson Automotive Group
+  var billToAag = [];
+  block(monthName, 'Anderson Automotive Group', function () {
+    SECTIONS.forEach(function (sec) {
+      var ls = aagLines.filter(function (l) { return l.section === sec; });
+      if (!ls.length) return;
+      if (sec !== 'Other') st.bar.push(push(['', sec]));
+      ls.forEach(function (l) {
+        var rn = line(l);
+        if (l.billToAag) billToAag.push(rn);
+      });
+    });
+    st.light.push(push([]));
+  }, 'BILL TO AAG', function () { return billToAag.length ? '=SUM(' + billToAag.map(function (r) { return 'D' + r; }).join(',') + ')' : 0; });
+
+  if (legacy.length) {
+    var lt = push(['Old Accruals tab — tagged ' + MONTH_ABBR[parseMonthKey(targetKey).m - 1] + ': place each in the right store below (not counted in any total)']);
+    st.title.push(lt);
+    var lf = rows.length + 1;
+    legacy.forEach(function (l) { st.yellow.push(push(['', l.label, '', l.amount])); });
+    st.blocks.push({ title: lt, first: lf, last: rows.length, noClient: true });
+    push([]);
+  }
+
+  // Stores
+  cfg.stores.forEach(function (s) {
+    if (s.code === 'AAG') return;
+    var res = results[s.code];
+    var ls = res ? res.lines : [];
+    var tot = block(monthName + ' ($' + (s.budget || 0) + ')', s.name, function () {
+      sections(ls, true);
+      st.light.push(push([]));
+    }, 'TOTAL COST', function (a, b) { return '=SUM(D' + a + ':D' + b + ')'; });
+    var bad = res && (res.actions.length || /OVER/.test(res.status));
+    if (bad) { st.over.push(tot); rows[tot - 1][5] = res.actions.join('; ') || res.status; }
+    summary.push([s.code, s.budget, '=D' + tot, '=D' + tot + '-I' + (summary.length + 2), res ? res.status : 'OK']);
+  });
+
+  // Write values, then formatting in a few batched calls.
+  sh.getRange(1, 1, rows.length, 6).setValues(rows);
+  var all = sh.getRange(1, 1, rows.length, 6);
+  all.setFontFamily(FMT.font).setFontSize(FMT.size).setVerticalAlignment('middle');
+  sh.getRange(1, 4, rows.length, 2).setNumberFormat('"$"#,##0.00');
+  sh.getRange(1, 4, rows.length, 1).setHorizontalAlignment('center');
+  sh.getRange(1, 6, rows.length, 1).setFontSize(10).setFontStyle('italic').setFontColor('#666666');
+
+  st.blocks.forEach(function (b) {
+    sh.getRange(b.title, 1, 1, 4).merge();
+    sh.getRange(b.first, 2, b.last - b.first + 1, 2).mergeAcross();
+    if (!b.noClient) {
+      sh.getRange(b.first, 1, b.last - b.first + 1, 1).merge()
+        .setBackground(FMT.bar).setFontWeight('bold').setHorizontalAlignment('center').setWrap(true);
+    }
+    sh.getRange(b.title, 1, b.last - b.title + 1, 4)
+      .setBorder(true, true, true, true, true, true, '#000000', SpreadsheetApp.BorderStyle.SOLID);
+  });
+  var rl = function (list, cols) { return sh.getRangeList(list.map(function (r) { return cols.replace(/#/g, r); })); };
+  if (st.title.length) rl(st.title, 'A#:D#').setBackground(FMT.title).setFontWeight('bold').setHorizontalAlignment('center');
+  if (st.header.length) rl(st.header, 'A#:D#').setBackground(FMT.header).setFontWeight('bold').setHorizontalAlignment('center');
+  if (st.bar.length) rl(st.bar, 'B#:C#').setBackground(FMT.bar).setFontWeight('bold').setHorizontalAlignment('center');
+  if (st.light.length) rl(st.light, 'B#:C#').setBackground(FMT.light).setHorizontalAlignment('center');
+  if (st.total.length) rl(st.total, 'B#:C#').setBackground(FMT.header).setHorizontalAlignment('center');
+  if (st.yellow.length) rl(st.yellow, 'B#:D#').setBackground(YELLOW);
+  if (st.over.length) rl(st.over, 'D#').setBackground(RED).setFontWeight('bold');
+  sh.getRange(st.total[0], 2, 1, 3).setFontWeight('bold'); // BILL TO AAG row
+
+  // Budget check off to the right (not part of the billing layout).
+  var sum = [['Store', 'Budget', 'Billed', 'Over / (under)', 'Status']].concat(summary);
+  sh.getRange(1, 8, sum.length, 5).setValues(sum).setFontFamily(FMT.font).setFontSize(10);
+  sh.getRange(1, 8, 1, 5).setFontWeight('bold').setBackground(FMT.header);
+  sh.getRange(2, 9, sum.length - 1, 3).setNumberFormat('"$"#,##0.00');
+
+  sh.setColumnWidth(1, 220); sh.setColumnWidth(2, 296); sh.setColumnWidth(3, 684);
+  sh.setColumnWidth(4, 100); sh.setColumnWidth(5, 100); sh.setColumnWidth(6, 320); sh.setColumnWidth(7, 30);
+  sh.autoResizeColumns(8, 5);
+  ss.setActiveSheet(sh);
+}
+
+function menuDeferSelected() {
+  var ui = SpreadsheetApp.getUi();
+  var sh = SpreadsheetApp.getActiveSheet();
+  var tabKey = monthKeyFromTabName(sh.getName());
+  if (!tabKey) { ui.alert('Select a line on a month tab (e.g. "December 26") first.'); return; }
+  var row = sh.getActiveRange().getRow();
+  var label = String(sh.getRange(row, 2).getValue());
+  var amount = sh.getRange(row, 4).getValue();
+  if (!label || typeof amount !== 'number') { ui.alert('That row has no job name and cost to move.'); return; }
+
+  var cfg = loadConfig_();
+  var store = storeForRow_(sh, row, cfg);
+  if (!store) { ui.alert('Could not tell which store this row belongs to.'); return; }
+
+  var max = Number(cfg.settings.MAX_INSTALLMENTS || 3);
+  var r = ui.prompt('Defer / split', label + '\n$' + amount.toFixed(2) + ' (' + store + ')\n\nType 2 or ' + max +
+    ' to spread it over that many months, or "move" to bill all of it next month.', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  var ans = r.getResponseText().trim().toLowerCase();
+  var section = sectionForRow_(sh, row);
+  var q = SpreadsheetApp.getActive().getSheetByName(TAB_QUEUE);
+  if (ans === 'move') {
+    q.appendRow([store, label + ' (moved from ' + sh.getName() + ')', amount, addMonths(tabKey, 1), section, label, 'Moved by hand from ' + sh.getName(), 'Open', '']);
+    sh.getRange(row, 4).setValue(0);
+    sh.getRange(row, 6).setValue('Moved to ' + tabNameFor(addMonths(tabKey, 1)));
+  } else {
+    var n = Number(ans);
+    if (!(n >= 2 && n <= max)) { ui.alert('Enter a number from 2 to ' + max + ', or "move".'); return; }
+    var parts = splitAmount(amount, n);
+    sh.getRange(row, 2).setValue(withInstallment(label, 1, n));
+    sh.getRange(row, 4).setValue(parts[0]);
+    for (var i = 1; i < n; i++) {
+      q.appendRow([store, withInstallment(label, i + 1, n), parts[i], addMonths(tabKey, i), section, label, 'Split by hand on ' + sh.getName(), 'Open', '']);
+    }
+  }
+  ui.alert('Done. The rest is on the Accrual Queue and will be pulled in automatically.');
+}
+
+function storeForRow_(sh, row, cfg) {
+  var vals = sh.getRange(1, 1, row, 1).getValues();
+  for (var i = row - 1; i >= 0; i--) {
+    var a = String(vals[i][0] || '').trim();
+    if (!a) continue;
+    var m = /\(([A-Z]{2,6})\)\s*$/.exec(a);
+    if (m) return cfg.aliases[m[1]] || m[1];
+    if (/anderson automotive group/i.test(a)) return 'AAG';
+    var hit = cfg.stores.filter(function (s) { return s.name === a; })[0];
+    if (hit) return hit.code;
+  }
+  return null;
+}
+
+function sectionForRow_(sh, row) {
+  if (String(sh.getRange(row, 2).getBackground()).toLowerCase() === FMT.light) return 'Other';
+  var vals = sh.getRange(1, 2, row, 1).getValues();
+  for (var i = row - 1; i >= 0; i--) {
+    var b = String(vals[i][0] || '').trim();
+    if (/^(tv|radio|digital\s*\/\s*art|other)$/i.test(b)) return normSection_(b);
+  }
+  return 'Other';
+}
