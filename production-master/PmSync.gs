@@ -9,8 +9,13 @@
  *   TALENT    read from the spot's script (Google Doc attached to the request),
  *             'TALENT:' on TV scripts, 'ANNCR:' on radio scripts.
  *
- * Only blank cells are filled. Anything already typed in (na, N/A, a name, a date)
- * is left alone. Columns A–B come from IMPORTRANGE and are never touched.
+ * Blank cells are filled; text already typed in (na, N/A, a name) is left alone.
+ * COMPLETE is the exception for dates: a planned date typed in ahead of time is
+ * replaced with the real date once the Edit / Upload subtask is checked off.
+ * Columns A–B come from IMPORTRANGE and are never touched.
+ *
+ * Every run rewrites the 'Sync Report' tab on the newest Production Master: each
+ * row still missing something, and why (e.g. 'Edit not checked off in Asana yet').
  */
 
 var PM = {
@@ -24,6 +29,7 @@ var PM = {
     TV: { 2026: '1212388803064081', 2027: '1221239014838417' },
     RADIO: { 2026: '1212388803064087', 2027: '1221239014838420' }
   },
+  REPORT_TAB: 'Sync Report',
   RECENT_DAYS: 30,        // normal runs look at open requests and ones finished in the last 30 days
   TALENT_AFTER_APPROVAL: true, // read talent only once Script Approval is checked off
   TIME_BUDGET_MS: 4.5 * 60 * 1000,
@@ -93,6 +99,7 @@ function pmToast_(msg) {
 function pmSummary_(r) {
   var s = 'Updated ' + r.cells + ' cell(s) on ' + r.rows + ' row(s) from ' + r.tasks + ' Asana request(s).';
   if (r.unmatched) s += ' ' + r.unmatched + ' unfinished row(s) had no matching request.';
+  s += ' See the ' + PM.REPORT_TAB + ' tab for rows still waiting and why.';
   if (r.errors.length) s += ' ' + r.errors.length + ' problem(s); see Executions log. First: ' + r.errors[0];
   return s;
 }
@@ -108,12 +115,14 @@ function pmSync(opts) {
   var started = Date.now();
   var props = PropertiesService.getScriptProperties();
   var res = { cells: 0, rows: 0, tasks: 0, unmatched: 0, errors: [], unfinished: false };
+  var report = []; // [sheet name, tab, row, ISCI, request, what's missing and why]
 
   var index = pmBuildIndex_(opts.full);
 
   // 1. Every unfinished row on both sheets, grouped by the Asana request it belongs to.
   var work = {}, order = [];
-  PM.SHEETS.forEach(function (book) {
+  PM.SHEETS.forEach(function (book, bookIdx) {
+    var newest = bookIdx === PM.SHEETS.length - 1;
     var ss;
     try { ss = SpreadsheetApp.openById(book.id); } catch (e) { res.errors.push('Could not open ' + book.name + ': ' + e.message); return; }
     var tz = ss.getSpreadsheetTimeZone();
@@ -129,9 +138,20 @@ function pmSync(opts) {
         var need = pmNeeds_(values[r], cols);
         if (!need.any) continue;
         var task = pmPickTask(index[kind][pmKey(isci.prefix, isci.job)], isci);
-        if (!task) { res.unmatched++; continue; }
+        if (!task) {
+          // A finished row whose only 'need' is the date check isn't missing anything.
+          if (!(need.written || need.approved || need.talent || (need.complete && !need.completeHas))) continue;
+          res.unmatched++;
+          // Older sheets have many finished rows nobody will fill; only report them on a full resync.
+          if (newest || opts.full) report.push([book.name, tabName, r + 1, String(values[r][cols.isci]).slice(0, 80), '',
+            'No Asana ' + (kind === 'TV' ? 'TV' : 'Radio') + ' request named with ' + pmKey(isci.prefix, isci.job) +
+            (opts.full ? '' : ' (open, or finished in the last ' + PM.RECENT_DAYS + ' days)') +
+            '. Check the request name starts with the job number, e.g. "' + pmKey(isci.prefix, isci.job) + ' - …".']);
+          continue;
+        }
         if (!work[task.gid]) { work[task.gid] = { task: task, kind: kind, rows: [] }; order.push(task.gid); }
-        work[task.gid].rows.push({ sheet: sh, tz: tz, row: r + 1, isci: isci, cols: cols, need: need });
+        work[task.gid].rows.push({ sheet: sh, tz: tz, row: r + 1, isci: isci, cols: cols, need: need,
+          book: book.name, tab: tabName, label: String(values[r][cols.isci]).slice(0, 80) });
       }
     });
   });
@@ -152,18 +172,42 @@ function pmSync(opts) {
       var changed = pmFillFromTask_(w);
       res.tasks++;
       res.cells += changed.cells; res.rows += changed.rows;
+      changed.waiting.forEach(function (x) { report.push(x); });
+      changed.errors.forEach(function (e) { res.errors.push(e); });
     } catch (e) {
       res.errors.push(w.task.name + ': ' + e.message);
+      w.rows.forEach(function (x) { report.push([x.book, x.tab, x.row, x.label, w.task.name, 'Error reading Asana: ' + e.message]); });
     }
   }
   if (opts.full && !res.unfinished) props.deleteProperty(cursorKey);
+  try { pmWriteReport_(report, res); } catch (e) { res.errors.push('Could not write ' + PM.REPORT_TAB + ': ' + e.message); }
   return res;
 }
 
-/** Which of the four cells on this row are still blank. */
+/** Rewrites the Sync Report tab on the newest Production Master. */
+function pmWriteReport_(rows, res) {
+  var ss = SpreadsheetApp.openById(PM.SHEETS[PM.SHEETS.length - 1].id);
+  var sh = ss.getSheetByName(PM.REPORT_TAB) || ss.insertSheet(PM.REPORT_TAB, ss.getNumSheets());
+  sh.clearContents();
+  var when = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'M/d/yyyy h:mm a');
+  sh.getRange(1, 1, 1, 6).setValues([['Last sync: ' + when + '. ' + pmSummary_(res).replace(/ See the .*$/, ''), '', '', '', '', '']]);
+  var head = [['Production Master', 'Tab', 'Row', 'ISCI + Title', 'Asana request', 'Still missing, and why']];
+  sh.getRange(2, 1, 1, 6).setValues(head).setFontWeight('bold');
+  if (rows.length) sh.getRange(3, 1, rows.length, 6).setValues(rows);
+  else sh.getRange(3, 1).setValue('Nothing waiting. Every row with an Asana request is filled in.');
+  sh.setFrozenRows(2);
+}
+
+/**
+ * Which cells on this row the sync should look at: blank ones, plus a date in
+ * COMPLETE (often a planned date typed in ahead; replaced by the real one).
+ */
 function pmNeeds_(row, cols) {
   function blank(c) { return c >= 0 && String(row[c] == null ? '' : row[c]).trim() === ''; }
-  var n = { complete: blank(cols.complete), written: blank(cols.written), approved: blank(cols.approved), talent: blank(cols.talent) };
+  var cv = cols.complete >= 0 ? row[cols.complete] : null;
+  var isDate = Object.prototype.toString.call(cv) === '[object Date]';
+  var n = { complete: blank(cols.complete) || isDate, completeHas: isDate ? cv : null,
+    written: blank(cols.written), approved: blank(cols.approved), talent: blank(cols.talent) };
   n.any = n.complete || n.written || n.approved || n.talent;
   return n;
 }
@@ -173,44 +217,69 @@ function pmFillFromTask_(w) {
   var subs = pmAsanaGet_('/tasks/' + w.task.gid + '/subtasks', { opt_fields: 'name,completed,completed_at', limit: 100 }).data || [];
   var written = pmIsDone(pmFindSubtask(subs, /^copywriting\b/i));
   var approved = pmIsDone(pmFindSubtask(subs, /^script\s*approval\b/i));
-  var docs = null, docLines = {}, out = { cells: 0, rows: 0 };
+  var docs = null, docLines = {}, docErr = {}, out = { cells: 0, rows: 0, waiting: [], errors: [] };
 
   w.rows.forEach(function (x) {
-    var n = 0;
-    if (x.need.written && written) { pmSet_(x, x.cols.written, PM_DOT); n++; }
-    if (x.need.approved && approved) { pmSet_(x, x.cols.approved, PM_DOT); n++; }
+    var n = 0, why = [];
+    if (x.need.written) {
+      if (written) n += pmSet_(x, x.cols.written, PM_DOT); else why.push('WRITTEN: Copywriting not checked off');
+    }
+    if (x.need.approved) {
+      if (approved) n += pmSet_(x, x.cols.approved, PM_DOT); else why.push('APPROVED: Script Approval not checked off');
+    }
     if (x.need.complete) {
       var at = pmCompletedAt(w.kind, subs, x.isci);
-      if (at) { pmSetDate_(x, x.cols.complete, at); n++; }
+      if (at) n += pmSetDate_(x, x.cols.complete, at);
+      else why.push('COMPLETE' + (x.need.completeHas ? ' (has a planned date)' : '') + ': ' + pmCompleteWhy(w.kind, subs, x.isci));
     }
-    if (x.need.talent && (approved || !PM.TALENT_AFTER_APPROVAL)) {
-      if (docs === null) docs = pmScriptDocs_(w.task.gid);
-      var talent = '';
-      var ranked = pmRankScriptDocs(docs, x.isci);
-      for (var d = 0; d < ranked.length && d < 4 && !talent; d++) {
-        if (!(ranked[d].id in docLines)) docLines[ranked[d].id] = pmDocLines_(ranked[d].id);
-        talent = pmTalentFromLines(docLines[ranked[d].id]);
+    if (x.need.talent) {
+      if (!approved && PM.TALENT_AFTER_APPROVAL) why.push('TALENT: waiting for Script Approval');
+      else {
+        if (docs === null) docs = pmScriptDocs_(w.task.gid);
+        var talent = '', ranked = pmRankScriptDocs(docs, x.isci), opened = 0;
+        for (var d = 0; d < ranked.length && d < 4 && !talent; d++) {
+          var id = ranked[d].id;
+          if (!(id in docLines)) {
+            try { docLines[id] = pmDocLines_(id); }
+            catch (e) {
+              docLines[id] = []; docErr[id] = e.message;
+              out.errors.push(w.task.name + ': could not open script "' + ranked[d].name + '": ' + e.message);
+            }
+          }
+          if (!docErr[id]) opened++;
+          talent = pmTalentFromLines(docLines[id]);
+        }
+        if (talent) n += pmSet_(x, x.cols.talent, talent);
+        else if (!ranked.length) why.push('TALENT: no script (Google Doc) attached to the request');
+        else if (!opened) why.push('TALENT: could not open the attached script doc(s); check the script owner can open them');
+        else why.push('TALENT: script has no "TALENT:" or "ANNCR:" line (or it says TBD)');
       }
-      if (talent) { pmSet_(x, x.cols.talent, talent); n++; }
     }
     if (n) { out.cells += n; out.rows++; }
+    if (why.length) out.waiting.push([x.book, x.tab, x.row, x.label, w.task.name, why.join(' · ')]);
   });
   return out;
 }
 
 // One cell at a time, so edits people make while the sync runs are never overwritten.
-// Re-checks the cell is still blank just before writing.
+// Re-checks the cell is still blank just before writing. Returns 1 if written, else 0.
 function pmSet_(x, col, value) {
   var cell = x.sheet.getRange(x.row, col + 1);
-  if (String(cell.getDisplayValue()).trim() !== '') return;
+  if (String(cell.getDisplayValue()).trim() !== '') return 0;
   cell.setValue(value);
+  return 1;
 }
 
+// COMPLETE: fills a blank cell, or replaces a date (planned date) with the real one. Text is left alone.
 function pmSetDate_(x, col, iso) {
-  var cell = x.sheet.getRange(x.row, col + 1);
-  if (String(cell.getDisplayValue()).trim() !== '') return;
-  var ymd = Utilities.formatDate(new Date(iso), x.tz, 'yyyy-MM-dd').split('-');
-  cell.setValue(new Date(Number(ymd[0]), Number(ymd[1]) - 1, Number(ymd[2]))).setNumberFormat('M/d/yyyy');
+  var cell = x.sheet.getRange(x.row, col + 1), cur = cell.getValue();
+  var curIsDate = Object.prototype.toString.call(cur) === '[object Date]';
+  if (!curIsDate && String(cur).trim() !== '') return 0;
+  var ymd = Utilities.formatDate(new Date(iso), x.tz, 'yyyy-MM-dd');
+  if (curIsDate && Utilities.formatDate(cur, x.tz, 'yyyy-MM-dd') === ymd) return 0;
+  var p = ymd.split('-');
+  cell.setValue(new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]))).setNumberFormat('M/d/yyyy');
+  return 1;
 }
 
 /* ----------------------------------- Asana ----------------------------------- */
@@ -277,10 +346,10 @@ function pmScriptDocs_(taskGid) {
 
 /* ------------------------------------ Docs ----------------------------------- */
 
-/** Every paragraph and table cell in the doc as separate lines ([] if it can't be opened). */
+/** Every paragraph and table cell in the doc as separate lines. Throws if the doc can't be opened. */
 function pmDocLines_(docId) {
   var lines = [];
-  try { pmCollect_(DocumentApp.openById(docId).getBody(), lines); } catch (e) { return []; }
+  pmCollect_(DocumentApp.openById(docId).getBody(), lines);
   return lines;
 }
 

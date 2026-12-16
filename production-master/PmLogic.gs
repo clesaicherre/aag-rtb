@@ -61,6 +61,22 @@ function pmCompletedAt(kind, subtasks, isci) {
   return ups.length ? ups[0] : null;
 }
 
+/** Why COMPLETE can't be filled yet, in words for the Sync Report tab. */
+function pmCompleteWhy(kind, subtasks, isci) {
+  subtasks = subtasks || [];
+  if (kind === 'TV') {
+    var edits = subtasks.filter(function (s) { return /^edit\b/i.test(String(s.name || '').trim()); });
+    if (!edits.length) return 'no "Edit - ' + (isci ? pmKey(isci.prefix, isci.job) : '') + '…" subtask on the request';
+    var key = isci ? pmKey(isci.prefix, isci.job) : null;
+    var mine = edits.filter(function (s) { var p = pmParseIsci(s.name); return p && key && pmKey(p.prefix, p.job) === key; });
+    if (!mine.length && edits.length > 1) return 'no Edit subtask names ' + key + ' (there are ' + edits.length + ' Edit subtasks)';
+    return '"' + String((mine[0] || edits[0]).name).replace(/\s*\[.*?\]\s*/g, ' ').trim() + '" not checked off yet';
+  }
+  var ups = subtasks.filter(function (s) { return /upload\s+to\s+(ftp|amplifi)/i.test(String(s.name || '')); });
+  if (!ups.length) return 'no "Upload to FTP" or "Upload to Amplifi" subtask on the request';
+  return '"' + ups.map(function (s) { return String(s.name).trim(); }).join('" / "') + '" not checked off yet';
+}
+
 /**
  * Talent from a script's lines. TV scripts say 'TALENT: BEN AND RANDI';
  * radio scripts say 'ANNCR: JOHN'. Returns '' if there is none (or it's TBD).
@@ -86,7 +102,11 @@ function pmNormalizeTalent(raw) {
   if (!s || /^(tbd|tba|tbc|\?+|-+)$/i.test(s)) return '';
   if (/^n\/?a$/i.test(s)) return 'N/A';
   s = s.replace(/\s+(?:and|\+)\s+/gi, ' & ');
-  return s.toLowerCase().replace(/(^|[\s&\/(\-])([a-z])/g, function (_, a, b) { return a + b.toUpperCase(); });
+  // Names in title case ('BEN' -> 'Ben'); two-letter initials stay in capitals ('EE', 'NR').
+  return s.split(/(\s+|&|\/|\(|\)|-)/).map(function (w) {
+    if (/^[A-Za-z]{2}$/.test(w) && w === w.toUpperCase()) return w;
+    return w.toLowerCase().replace(/^([a-z])/, function (c) { return c.toUpperCase(); });
+  }).join('');
 }
 
 /**
@@ -153,6 +173,6 @@ function pmFindColumns(values) {
 
 if (typeof module !== 'undefined') module.exports = {
   pmParseIsci: pmParseIsci, pmJobsInTaskName: pmJobsInTaskName, pmCompletedAt: pmCompletedAt,
-  pmTalentFromLines: pmTalentFromLines, pmNormalizeTalent: pmNormalizeTalent, pmRankScriptDocs: pmRankScriptDocs,
+  pmTalentFromLines: pmTalentFromLines, pmCompleteWhy: pmCompleteWhy, pmNormalizeTalent: pmNormalizeTalent, pmRankScriptDocs: pmRankScriptDocs,
   pmPickTask: pmPickTask, pmFindColumns: pmFindColumns, pmFindSubtask: pmFindSubtask, PM_DOT: PM_DOT
 };

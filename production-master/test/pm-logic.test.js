@@ -46,6 +46,16 @@ eq(L.pmTalentFromLines(['ANNCR: BEN AND RANDI']), 'Ben & Randi');
 eq(L.pmTalentFromLines(['TALENT: BEN AND RANDI  MUSIC: TBD']), 'Ben & Randi');                   // row read as one line
 eq(L.pmTalentFromLines(['ANNCR: TBD', 'RANDI: DRIVE FOR LESS…']), '');                          // dialogue isn't talent
 eq(L.pmTalentFromLines(['TALENT: N/A']), 'N/A');
+eq(L.pmTalentFromLines(['**TALENT: EE**', '**MUSIC: TBD**']), 'EE');                              // LST 1029: initials stay
+eq(L.pmNormalizeTalent('BEN AND RANDI'), 'Ben & Randi');
+eq(L.pmNormalizeTalent('MARY-KATE'), 'Mary-Kate');
+
+// Why COMPLETE is still blank (Sync Report)
+const lst = [{ name: 'Edit - LST 1029-30-27 - Evergreen - Hispanic [AEA: do not assign to anyone]', completed: false }];
+eq(L.pmCompleteWhy('TV', lst, L.pmParseIsci('LST 1029-30-27')), '"Edit - LST 1029-30-27 - Evergreen - Hispanic" not checked off yet');
+eq(L.pmCompletedAt('TV', lst, L.pmParseIsci('LST 1029-30-27')), null);
+eq(L.pmCompleteWhy('TV', [{ name: 'Copywriting' }], L.pmParseIsci('PEDEN 1002-30-27')), 'no "Edit - PEDEN 1002…" subtask on the request');
+eq(L.pmCompleteWhy('RADIO', [{ name: 'Upload to FTP', completed: false }], null), '"Upload to FTP" not checked off yet');
 
 // Script doc choice: this spot's doc first, English before SSP_ copy, request doc last
 const docs = [

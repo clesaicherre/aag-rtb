@@ -20,8 +20,11 @@ spot is checked again on the next run.
 
 ## Safe by design
 
-- **It only fills blank cells.** Anything already in a cell (`na`, `N/A`, a name, a date you typed)
-  is never changed. Each cell is checked again just before it's written.
+- **It only fills blank cells**, with one exception: a **planned date** typed into COMPLETE is replaced
+  with the real date once the Edit (TV) or Upload (radio) subtask is checked off. Until then, the
+  planned date stays. Text (`na`, `N/A`, a name) is never changed. Each cell is checked again just before
+  it's written.
+- Talent initials stay in capitals (`TALENT: EE` → `EE`); names are written like the sheet (`Ben & Randi`).
 - **Columns A–B are never touched.** They come from IMPORTRANGE.
 - Rows are matched by the ISCI on the row (`COUN 1012-30-27`) to the Asana request covering that
   job number (`COUN 1012-1013 - …`), so the row's position doesn't matter. When the same job number
@@ -30,6 +33,15 @@ spot is checked again on the next run.
 - Normal runs only look at open requests and ones finished in the last 30 days, so they stay fast.
   **Full resync** looks at every request. It is for filling in older rows, and it carries on where
   it stopped if it runs out of time.
+
+## Sync Report tab: "why didn't this row fill?"
+
+Every run rewrites a **Sync Report** tab on the 2027 Production Master. It lists each row that's still
+missing something and why, for example:
+- `COMPLETE (has a planned date): "Edit - TRA 1028-15-27 - …" not checked off yet`
+- `TALENT: waiting for Script Approval`
+- `TALENT: script has no "TALENT:" or "ANNCR:" line`
+- `No Asana TV request named with PEDEN 1002`: the request's name doesn't start with the job number.
 
 ## One-time setup (about 5 minutes)
 
