@@ -33,6 +33,8 @@ var PM = {
   RECENT_DAYS: 30,        // normal runs look at open requests and ones finished in the last 30 days
   TALENT_AFTER_APPROVAL: false, // true = read talent only once Script Approval is checked off
   TIME_BUDGET_MS: 4.5 * 60 * 1000,
+  DOC_CACHE_MINUTES: 120, // a script is re-read at most this often (talent edits show up within this time)
+  FETCH_BATCH: 25,        // Asana requests read in parallel
   ASANA_BASE: 'https://app.asana.com/api/1.0'
 };
 
@@ -160,15 +162,22 @@ function pmSync(opts) {
     });
   });
 
-  // 2. A full resync picks up where the last run stopped.
-  // The cursor is the gid of the first request not yet done; rows filled since then drop out of the list.
-  var cursorKey = 'PM_FULL_CURSOR', start = 0;
-  if (opts.full) start = Math.max(0, order.indexOf(String(props.getProperty(cursorKey) || '')));
+  var tRows = Date.now();
+
+  // 2. A run that ran out of time picks up where it stopped next time.
+  // The cursor is the gid of the first request not yet done.
+  var cursorKey = opts.full ? 'PM_FULL_CURSOR' : 'PM_CURSOR', start = 0;
+  start = Math.max(0, order.indexOf(String(props.getProperty(cursorKey) || '')));
+  if (!opts.full && start > 0) order = order.slice(start).concat(order.slice(0, start)), start = 0;
+
+  // 3. Read every request's subtasks (and, where talent is needed, its attachments) in parallel batches.
+  pmPrefetch_(order.slice(start).map(function (g) { return work[g]; }), started);
+  var tFetch = Date.now();
 
   for (var i = start; i < order.length; i++) {
     if (Date.now() - started > PM.TIME_BUDGET_MS) {
       res.unfinished = true;
-      if (opts.full) props.setProperty(cursorKey, order[i]);
+      props.setProperty(cursorKey, order[i]);
       break;
     }
     var w = work[order[i]];
@@ -183,7 +192,9 @@ function pmSync(opts) {
       w.rows.forEach(function (x) { report.push([x.book, x.tab, x.row, x.label, w.task.name, 'Error reading Asana: ' + e.message]); });
     }
   }
-  if (opts.full && !res.unfinished) props.deleteProperty(cursorKey);
+  if (!res.unfinished) props.deleteProperty(cursorKey);
+  console.log('Timing (s): index+sheets ' + ((tRows - started) / 1000).toFixed(1) + ', Asana reads ' +
+    ((tFetch - tRows) / 1000).toFixed(1) + ', filling ' + ((Date.now() - tFetch) / 1000).toFixed(1) + '; ' + order.length + ' request(s)');
   try { pmWriteReport_(report, res); } catch (e) { res.errors.push('Could not write ' + PM.REPORT_TAB + ': ' + e.message); }
   return res;
 }
@@ -226,11 +237,13 @@ function pmNeeds_(row, cols, talentNote) {
 }
 
 /** Reads one Asana request and fills the blank cells on its rows. */
+var PM_SUBTASK_FIELDS = 'name,completed,completed_at,due_on';
+
 function pmFillFromTask_(w) {
-  var subs = pmAsanaGet_('/tasks/' + w.task.gid + '/subtasks', { opt_fields: 'name,completed,completed_at,due_on', limit: 100 }).data || [];
+  var subs = w.subs || pmAsanaGet_('/tasks/' + w.task.gid + '/subtasks', { opt_fields: PM_SUBTASK_FIELDS, limit: 100 }).data || [];
   var written = pmIsDone(pmFindSubtask(subs, /^copywriting\b/i));
   var approved = pmIsDone(pmFindSubtask(subs, /^script\s*approval\b/i));
-  var docs = null, docLines = {}, docErr = {}, out = { cells: 0, rows: 0, asana: 0, waiting: [], errors: [] };
+  var docs = w.docs || null, docLines = {}, docErr = {}, out = { cells: 0, rows: 0, asana: 0, waiting: [], errors: [] };
   var subNames = subs.map(function (s) { return s.name; });
 
   w.rows.forEach(function (x) {
@@ -321,15 +334,47 @@ function pmSetTalent_(x, col, value) {
 
 // COMPLETE: fills a blank cell, or replaces a date (planned date) with the real one. Text is left alone.
 function pmSetDate_(x, col, iso) {
+  var want = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : Utilities.formatDate(new Date(iso), x.tz, 'yyyy-MM-dd');
+  // Already showing that day when the sheet was read: nothing to do, and no need to touch the sheet.
+  if (x.need.completeHas && Utilities.formatDate(x.need.completeHas, x.tz, 'yyyy-MM-dd') === want) return 0;
   var cell = x.sheet.getRange(x.row, col + 1), cur = cell.getValue();
   var curIsDate = Object.prototype.toString.call(cur) === '[object Date]';
   if (!curIsDate && String(cur).trim() !== '') return 0;
   // A due date ('2026-12-18') is already a calendar day; a completed_at time is converted to the sheet's time zone.
   var ymd = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : Utilities.formatDate(new Date(iso), x.tz, 'yyyy-MM-dd');
   if (curIsDate && Utilities.formatDate(cur, x.tz, 'yyyy-MM-dd') === ymd) return 0;
-  var p = ymd.split('-');
-  cell.setValue(new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]))).setNumberFormat('M/d/yyyy');
+  // Midnight in the sheet's time zone, so the day can't shift if the script's time zone differs.
+  cell.setValue(Utilities.parseDate(ymd, x.tz, 'yyyy-MM-dd')).setNumberFormat('M/d/yyyy');
   return 1;
+}
+
+/**
+ * Reads subtasks (and attachments, for requests with talent to fill) for many requests at once
+ * with UrlFetchApp.fetchAll. Anything that fails here is simply read again one at a time later.
+ */
+function pmPrefetch_(ws, started) {
+  var jobs = [];
+  ws.forEach(function (w) {
+    jobs.push({ w: w, key: 'subs', path: '/tasks/' + w.task.gid + '/subtasks?opt_fields=' + encodeURIComponent(PM_SUBTASK_FIELDS) + '&limit=100' });
+    var needsDocs = w.rows.some(function (x) { return x.need.talent; });
+    if (needsDocs) jobs.push({ w: w, key: 'att', path: '/tasks/' + w.task.gid + '/attachments?opt_fields=name,view_url' });
+  });
+  var token = pmToken_();
+  for (var i = 0; i < jobs.length; i += PM.FETCH_BATCH) {
+    if (Date.now() - started > PM.TIME_BUDGET_MS * 0.6) break; // leave time to write
+    var batch = jobs.slice(i, i + PM.FETCH_BATCH), resps;
+    try {
+      resps = UrlFetchApp.fetchAll(batch.map(function (j) {
+        return { url: PM.ASANA_BASE + j.path, headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true };
+      }));
+    } catch (e) { continue; }
+    resps.forEach(function (r, k) {
+      if (r.getResponseCode() !== 200) return; // read again later, with retries
+      var j = batch[k], data = JSON.parse(r.getContentText());
+      if (j.key === 'subs') { if (!data.next_page) j.w.subs = data.data || []; }
+      else j.w.docs = pmDocsFromAttachments_(data.data || []);
+    });
+  }
 }
 
 /* ----------------------------------- Asana ----------------------------------- */
@@ -399,7 +444,10 @@ function pmBuildIndex_(full) {
 
 /** Google Docs attached to a request: [{id, name}]. */
 function pmScriptDocs_(taskGid) {
-  var att = pmAsanaGet_('/tasks/' + taskGid + '/attachments', { opt_fields: 'name,view_url' }).data || [];
+  return pmDocsFromAttachments_(pmAsanaGet_('/tasks/' + taskGid + '/attachments', { opt_fields: 'name,view_url' }).data || []);
+}
+
+function pmDocsFromAttachments_(att) {
   var out = [];
   att.forEach(function (a) {
     var m = /\/document\/d\/([\w-]{20,})/.exec(String(a.view_url || ''));
@@ -412,8 +460,15 @@ function pmScriptDocs_(taskGid) {
 
 /** Every paragraph and table cell in the doc as separate lines. Throws if the doc can't be opened. */
 function pmDocLines_(docId) {
+  // Opening a doc is slow, so its text is kept for a while (PM.DOC_CACHE_MINUTES).
+  var cache = CacheService.getScriptCache(), key = 'pmdoc:' + docId, hit = cache.get(key);
+  if (hit) { try { return JSON.parse(hit); } catch (e) {} }
   var lines = [];
   pmCollect_(DocumentApp.openById(docId).getBody(), lines);
+  // Only the top of the script matters for talent; keep the cached copy small.
+  var keep = lines.slice(0, 200), json = JSON.stringify(keep);
+  while (json.length > 90000 && keep.length > 20) { keep = keep.slice(0, Math.floor(keep.length / 2)); json = JSON.stringify(keep); }
+  try { cache.put(key, json, PM.DOC_CACHE_MINUTES * 60); } catch (e) {}
   return lines;
 }
 

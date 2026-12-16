@@ -75,6 +75,12 @@ At the top of `PmSync.gs`, in `PM`:
 - `PROJECTS`: Asana project ids. Add the 2028 projects and Production Master next December.
 - `RECENT_DAYS` (30): how far back a normal run looks at finished requests.
 - `TALENT_AFTER_APPROVAL` (false): set to true to fill talent only once Script Approval is checked off.
+- `DOC_CACHE_MINUTES` (120): a script doc is re-read at most this often, which keeps runs fast.
+  A talent change in a script shows up on the sheet within this time.
+- `FETCH_BATCH` (25): how many Asana requests are read at once.
+
+A run that runs out of time (4½ minutes) picks up where it stopped on the next run. The Executions
+log shows how long each part of a run took.
 
 ## Tests
 
