@@ -225,7 +225,8 @@ function readMonthTab_(sheet) {
     }
     var inst = parseInstallment(b);
     if (inst && inst.n < inst.of && cur.code !== 'AAG') {
-      installments.push({ store: cur.code, label: b, amount: d, inst: inst, section: section || 'Other',
+      installments.push({ store: cur.code, label: b, amount: d, inst: inst,
+        section: section || sectionFromJob(/^shipping|^translation/i.test(b) ? lastJob : b) || 'Other',
         job: /^shipping|^translation/i.test(b) ? lastJob : b });
     }
   }

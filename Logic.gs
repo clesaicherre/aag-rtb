@@ -62,6 +62,15 @@ function isShootLine(label) {
   return /\bshoot\b/i.test(s) || /^\d{4}-\d{2}(-\d{2})?\s*-\s*AAG\b/i.test(s);
 }
 
+/** Section from the job number, for lines whose section header is missing or wrong
+ *  on a month tab: 1xxx/2xxx = TV, 3xxx = Radio, 6xxx/7xxx = Digital/Art.
+ *  'KGV 2499-15-26 - Family Plan TV - 2 of 2 installs' -> 'TV'. Returns '' if no job number. */
+function sectionFromJob(label) {
+  var m = /\b[A-Z]{2,6}\s+(\d)\d{3}-\d{2}/.exec(String(label || ''));
+  if (!m) return '';
+  return { '1': 'TV', '2': 'TV', '3': 'Radio', '6': 'Digital/Art', '7': 'Digital/Art' }[m[1]] || '';
+}
+
 function parseJobName(name) {
   var s = String(name || '').trim();
   //            prefix        job      range end | len      year   | year only      art type
@@ -466,7 +475,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     monthKey: monthKey, addMonths: addMonths, tabNameFor: tabNameFor, monthKeyFromTabName: monthKeyFromTabName,
     splitAmount: splitAmount, parseJobName: parseJobName, parseSpotSubtask: parseSpotSubtask,
-    priceTvSpot: priceTvSpot, priceRadioSpot: priceRadioSpot, resolvePayer: resolvePayer, splitOverride: splitOverride, rateLineCheck: rateLineCheck, isShootLine: isShootLine,
+    priceTvSpot: priceTvSpot, priceRadioSpot: priceRadioSpot, resolvePayer: resolvePayer, splitOverride: splitOverride, rateLineCheck: rateLineCheck, isShootLine: isShootLine, sectionFromJob: sectionFromJob,
     shareCounts: shareCounts, roundHours: roundHours, wbDiscountHours: wbDiscountHours,
     jobKeysInText: jobKeysInText, parseInstallment: parseInstallment, withInstallment: withInstallment,
     fitBudget: fitBudget, tvKindFromText: tvKindFromText, translationScripts: translationScripts, parseRequestCells: parseRequestCells

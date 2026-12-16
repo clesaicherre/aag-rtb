@@ -139,7 +139,7 @@ function buildMonth_(targetKey) {
     if (q.status !== 'Open' || !q.month || q.month > targetKey) return;
     var store = cfg.aliases[q.store] || q.store;
     if (!cfg.storeByCode[store]) { log.push('Accrual for unknown store "' + q.store + '" skipped: ' + q.item); return; }
-    var l = { store: store, shared: (/^AAG\b/i.test(q.item) || (/^shipping/i.test(q.item) && /^AAG\b/i.test(q.job))) && !isShootLine(q.item), section: isShootLine(q.item) ? 'Other' : normSection_(q.section), unit: 'Q:' + (q.job || q.item), jobRef: q.job, label: q.item,
+    var l = { store: store, shared: (/^AAG\b/i.test(q.item) || (/^shipping/i.test(q.item) && /^AAG\b/i.test(q.job))) && !isShootLine(q.item), section: isShootLine(q.item) ? 'Other' : queueSection_(q.section, q.item, q.job), unit: 'Q:' + (q.job || q.item), jobRef: q.job, label: q.item,
       amount: q.amount, deferrable: false, source: 'Accrual', note: q.month < targetKey ? 'Accrued from ' + q.month : 'Accrual' };
     if (store === 'AAG') aagLines.push(l); else lines.push(l);
     billedRows.push(q.row);
@@ -876,7 +876,7 @@ function writeAccrualsBlock_(targetKey, tabName, prevLabels) {
     var later = status === 'Open' && month > targetKey;
     if (!now && !later) return;
     items.push({ store: store, label: String(r[1]).trim(), amount: r[2] === '' ? '' : Number(r[2]), month: now ? targetKey : month,
-      section: isShootLine(r[1]) ? 'Other' : normSection_(r[4]), job: String(r[5] || r[1]), struck: now });
+      section: isShootLine(r[1]) ? 'Other' : queueSection_(r[4], r[1], r[5]), job: String(r[5] || r[1]), struck: now });
   });
   if (!items.length) return 0;
 
@@ -969,6 +969,14 @@ function readLegacyAccruals_(targetKey) {
   return sh.getDataRange().getValues().filter(function (r) {
     return r[0] && typeof r[2] === 'number' && tags.indexOf(String(r[3]).trim().toUpperCase()) >= 0;
   }).map(function (r) { return { label: String(r[0]).trim(), amount: r[2] }; });
+}
+
+/** A queue row's section; when it says Other (a missing header on the old tab),
+ *  the job number decides: KGV 2499 and its shipping go under TV. */
+function queueSection_(section, item, job) {
+  var sec = normSection_(section);
+  if (sec !== 'Other') return sec;
+  return sectionFromJob(/^shipping|^translation/i.test(String(item || '')) ? job : item) || sectionFromJob(job) || 'Other';
 }
 
 function normSection_(s) {
