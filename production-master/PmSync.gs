@@ -31,7 +31,7 @@ var PM = {
   },
   REPORT_TAB: 'Sync Report',
   RECENT_DAYS: 30,        // normal runs look at open requests and ones finished in the last 30 days
-  TALENT_AFTER_APPROVAL: true, // read talent only once Script Approval is checked off
+  TALENT_AFTER_APPROVAL: false, // true = read talent only once Script Approval is checked off
   TIME_BUDGET_MS: 4.5 * 60 * 1000,
   ASANA_BASE: 'https://app.asana.com/api/1.0'
 };
@@ -132,15 +132,16 @@ function pmSync(opts) {
       var values = sh.getRange(1, 1, sh.getLastRow(), Math.min(sh.getLastColumn(), 26)).getValues();
       var cols = pmFindColumns(values);
       if (!cols || cols.isci < 0) { res.errors.push(book.name + ' / ' + tabName + ': could not find the ISCI or COMPLETE column.'); return; }
+      var talentNotes = cols.talent >= 0 ? sh.getRange(1, cols.talent + 1, values.length, 1).getNotes() : [];
       for (var r = cols.headerRow + 1; r < values.length; r++) {
         var isci = pmParseIsci(values[r][cols.isci]);
         if (!isci) continue;
-        var need = pmNeeds_(values[r], cols);
+        var need = pmNeeds_(values[r], cols, talentNotes[r] ? talentNotes[r][0] : '');
         if (!need.any) continue;
         var task = pmPickTask(index[kind][pmKey(isci.prefix, isci.job)], isci);
         if (!task) {
           // A finished row whose only 'need' is the date check isn't missing anything.
-          if (!(need.written || need.approved || need.talent || (need.complete && !need.completeHas))) continue;
+          if (!(need.written || need.approved || (need.talent && !need.talentHas) || (need.complete && !need.completeHas))) continue;
           res.unmatched++;
           // Older sheets have many finished rows nobody will fill; only report them on a full resync.
           if (newest || opts.full) report.push([book.name, tabName, r + 1, String(values[r][cols.isci]).slice(0, 80), '',
@@ -202,19 +203,26 @@ function pmWriteReport_(rows, res) {
  * Which cells on this row the sync should look at: blank ones, plus a date in
  * COMPLETE (often a planned date typed in ahead; replaced by the real one).
  */
-function pmNeeds_(row, cols) {
+// Note left on TALENT cells the sync fills, so it can update them if the script changes before approval.
+var PM_TALENT_NOTE = 'Talent from the Asana script: ';
+
+function pmNeeds_(row, cols, talentNote) {
   function blank(c) { return c >= 0 && String(row[c] == null ? '' : row[c]).trim() === ''; }
+  // A talent the sync wrote (and nobody changed since) is re-read until Script Approval is checked off.
+  var tv = cols.talent >= 0 ? String(row[cols.talent] == null ? '' : row[cols.talent]).trim() : '';
+  var ours = !!tv && String(talentNote || '') === PM_TALENT_NOTE + tv && blank(cols.approved);
   var cv = cols.complete >= 0 ? row[cols.complete] : null;
   var isDate = Object.prototype.toString.call(cv) === '[object Date]';
   var n = { complete: blank(cols.complete) || isDate, completeHas: isDate ? cv : null,
-    written: blank(cols.written), approved: blank(cols.approved), talent: blank(cols.talent) };
+    written: blank(cols.written), approved: blank(cols.approved), talent: blank(cols.talent) || ours,
+    talentHas: ours ? tv : null };
   n.any = n.complete || n.written || n.approved || n.talent;
   return n;
 }
 
 /** Reads one Asana request and fills the blank cells on its rows. */
 function pmFillFromTask_(w) {
-  var subs = pmAsanaGet_('/tasks/' + w.task.gid + '/subtasks', { opt_fields: 'name,completed,completed_at', limit: 100 }).data || [];
+  var subs = pmAsanaGet_('/tasks/' + w.task.gid + '/subtasks', { opt_fields: 'name,completed,completed_at,due_on', limit: 100 }).data || [];
   var written = pmIsDone(pmFindSubtask(subs, /^copywriting\b/i));
   var approved = pmIsDone(pmFindSubtask(subs, /^script\s*approval\b/i));
   var docs = null, docLines = {}, docErr = {}, out = { cells: 0, rows: 0, waiting: [], errors: [] };
@@ -237,8 +245,12 @@ function pmFillFromTask_(w) {
     }
     if (x.need.complete) {
       var at = pmCompletedAt(w.kind, subs, x.isci);
+      var planned = at ? null : pmPlannedOn(w.kind, subs, x.isci);
       if (at) n += pmSetDate_(x, x.cols.complete, at);
-      else why.push('COMPLETE' + (x.need.completeHas ? ' (has a planned date)' : '') + ': ' + pmCompleteWhy(w.kind, subs, x.isci));
+      else if (planned) {
+        n += pmSetDate_(x, x.cols.complete, planned);
+        why.push('COMPLETE shows the due date (' + planned.slice(5).replace('-', '/') + ') until ' + pmCompleteWhy(w.kind, subs, x.isci).replace(/ not checked off yet$/, ' is checked off'));
+      } else why.push('COMPLETE' + (x.need.completeHas ? ' (has a planned date)' : '') + ': ' + pmCompleteWhy(w.kind, subs, x.isci));
     }
     if (x.need.talent) {
       if (!approved && PM.TALENT_AFTER_APPROVAL) why.push('TALENT: waiting for Script Approval');
@@ -257,7 +269,7 @@ function pmFillFromTask_(w) {
           if (!docErr[id]) opened++;
           talent = pmTalentFromLines(docLines[id]);
         }
-        if (talent) n += pmSet_(x, x.cols.talent, talent);
+        if (talent) n += pmSetTalent_(x, x.cols.talent, talent);
         else if (!ranked.length) why.push('TALENT: no script (Google Doc) attached to the request');
         else if (!opened) why.push('TALENT: could not open the attached script doc(s); check the script owner can open them');
         else why.push('TALENT: script has no "TALENT:" or "ANNCR:" line (or it says TBD)');
@@ -278,12 +290,22 @@ function pmSet_(x, col, value) {
   return 1;
 }
 
+// TALENT: fills a blank cell, or updates one the sync filled earlier if the script changed.
+function pmSetTalent_(x, col, value) {
+  var cell = x.sheet.getRange(x.row, col + 1), cur = String(cell.getDisplayValue()).trim();
+  if (cur === value) return 0;
+  if (cur !== '' && !(x.need.talentHas && cur === x.need.talentHas && cell.getNote() === PM_TALENT_NOTE + cur)) return 0;
+  cell.setValue(value).setNote(PM_TALENT_NOTE + value);
+  return 1;
+}
+
 // COMPLETE: fills a blank cell, or replaces a date (planned date) with the real one. Text is left alone.
 function pmSetDate_(x, col, iso) {
   var cell = x.sheet.getRange(x.row, col + 1), cur = cell.getValue();
   var curIsDate = Object.prototype.toString.call(cur) === '[object Date]';
   if (!curIsDate && String(cur).trim() !== '') return 0;
-  var ymd = Utilities.formatDate(new Date(iso), x.tz, 'yyyy-MM-dd');
+  // A due date ('2026-12-18') is already a calendar day; a completed_at time is converted to the sheet's time zone.
+  var ymd = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : Utilities.formatDate(new Date(iso), x.tz, 'yyyy-MM-dd');
   if (curIsDate && Utilities.formatDate(cur, x.tz, 'yyyy-MM-dd') === ymd) return 0;
   var p = ymd.split('-');
   cell.setValue(new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]))).setNumberFormat('M/d/yyyy');

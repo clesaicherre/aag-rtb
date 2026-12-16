@@ -6,11 +6,11 @@ Fills four columns on the **VIDEO** and **AUDIO** tabs of the *2026 MPG Producti
 
 | Column | Filled with | When |
 |---|---|---|
-| **COMPLETE** (TV) | the date the spot's **Edit - &lt;ISCI&gt;** subtask was checked off | per spot, so a 3-spot request fills each row as each edit is done |
-| **COMPLETE** (Radio) | the date **Upload to FTP** or **Upload to Amplifi** was checked off (whichever came first) | |
+| **COMPLETE** (TV) | the date the spot's **Edit - &lt;ISCI&gt;** subtask was checked off; until then, that subtask's **due date** | per spot, so a 3-spot request fills each row as each edit is done |
+| **COMPLETE** (Radio) | the date **Upload to FTP** or **Upload to Amplifi** was checked off (whichever came first); until then, the upload's due date | |
 | **WRITTEN** | ● | when the request's **Copywriting** subtask is checked off |
 | **APPROVED** | ● | when the request's **Script Approval** subtask is checked off |
-| **TALENT** | the talent from the spot's script, e.g. `Ben & Randi` | once Script Approval is checked off |
+| **TALENT** | the talent from the spot's script, e.g. `Ben & Randi` | as soon as the script is attached; kept up to date until Script Approval is checked off |
 
 **Talent** is read from the Google Doc scripts attached to the request. It uses the doc named with
 the spot's job number (e.g. `WORLD 3838-30-27 - Q1 Q2 Branding`), then the Spanish `SSP_` copy,
@@ -20,11 +20,14 @@ spot is checked again on the next run.
 
 ## Safe by design
 
-- **It only fills blank cells**, with one exception: a **planned date** typed into COMPLETE is replaced
-  with the real date once the Edit (TV) or Upload (radio) subtask is checked off. Until then, the
-  planned date stays. Text (`na`, `N/A`, a name) is never changed. Each cell is checked again just before
-  it's written.
-- Talent initials stay in capitals (`TALENT: EE` → `EE`); names are written like the sheet (`Ben & Randi`).
+- **It only fills blank cells**, with two exceptions:
+  - A **date** in COMPLETE follows Asana: it shows the Edit (TV) or Upload (radio) subtask's due date,
+    and becomes the real date once that subtask is checked off. If the subtask has no due date, a date
+    typed in stays until then. Text in COMPLETE (`na`, `N/A`) is never changed.
+  - **Talent the sync wrote** (the cell has a note "Talent from the Asana script: …") is updated if the
+    script changes, until Script Approval is checked off. Type over it and the sync leaves it alone.
+  Each cell is checked again just before it's written.
+- Talent initials stay in capitals (`TALENT: EE` → `EE`); names are written like the sheet (`Ben & Randi`, `N/A, No Audio`).
 - **Columns A–B are never touched.** They come from IMPORTRANGE.
 - Rows are matched by the ISCI on the row (`COUN 1012-30-27`) to the Asana request covering that
   job number (`COUN 1012-1013 - …`), so the row's position doesn't matter. When the same job number
@@ -39,7 +42,7 @@ spot is checked again on the next run.
 Every run rewrites a **Sync Report** tab on the 2027 Production Master. It lists each row that's still
 missing something and why, for example:
 - `COMPLETE (has a planned date): "Edit - TRA 1028-15-27 - …" not checked off yet`
-- `TALENT: waiting for Script Approval`
+- `COMPLETE shows the due date (12/18) until "Edit - TCH 1031-05-27 - …" is checked off`
 - `TALENT: script has no "TALENT:" or "ANNCR:" line`
 - `No Asana TV request named with PEDEN 1002`: the request's name doesn't start with the job number.
 
@@ -65,7 +68,7 @@ missing something and why, for example:
 At the top of `PmSync.gs`, in `PM`:
 - `PROJECTS`: Asana project ids. Add the 2028 projects and Production Master next December.
 - `RECENT_DAYS` (30): how far back a normal run looks at finished requests.
-- `TALENT_AFTER_APPROVAL` (true): set to false to fill talent as soon as a script is attached.
+- `TALENT_AFTER_APPROVAL` (false): set to true to fill talent only once Script Approval is checked off.
 
 ## Tests
 

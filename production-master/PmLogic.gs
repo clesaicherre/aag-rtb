@@ -61,6 +61,28 @@ function pmCompletedAt(kind, subtasks, isci) {
   return ups.length ? ups[0] : null;
 }
 
+/**
+ * Planned date while the step is open: the due date of the spot's Edit subtask (TV) or of the
+ * earliest-due open Upload subtask (radio). 'YYYY-MM-DD', or null.
+ */
+function pmPlannedOn(kind, subtasks, isci) {
+  subtasks = subtasks || [];
+  if (kind === 'TV') {
+    var edits = subtasks.filter(function (s) { return /^edit\b/i.test(String(s.name || '').trim()); });
+    var key = isci ? pmKey(isci.prefix, isci.job) : null;
+    var mine = key ? edits.filter(function (s) {
+      var p = pmParseIsci(s.name) || (pmJobsInTaskName(String(s.name).replace(/^edit\s*[-:]?\s*/i, ''))[0]);
+      return p && pmKey(p.prefix, p.job) === key;
+    }) : [];
+    var pick = mine.length ? mine[0] : (edits.length === 1 ? edits[0] : null);
+    return pick && !pick.completed && pick.due_on ? pick.due_on : null;
+  }
+  var dues = subtasks.filter(function (s) {
+    return /upload\s+to\s+(ftp|amplifi)/i.test(String(s.name || '')) && !s.completed && s.due_on;
+  }).map(function (s) { return s.due_on; }).sort();
+  return dues.length ? dues[0] : null;
+}
+
 /** Why COMPLETE can't be filled yet, in words for the Sync Report tab. */
 function pmCompleteWhy(kind, subtasks, isci) {
   subtasks = subtasks || [];
@@ -103,8 +125,10 @@ function pmNormalizeTalent(raw) {
   if (/^n\/?a$/i.test(s)) return 'N/A';
   s = s.replace(/\s+(?:and|\+)\s+/gi, ' & ');
   // Names in title case ('BEN' -> 'Ben'); two-letter initials stay in capitals ('EE', 'NR').
+  s = s.replace(/\bn\/a\b/gi, 'NA\u0001');
   return s.split(/(\s+|&|\/|\(|\)|-)/).map(function (w) {
-    if (/^[A-Za-z]{2}$/.test(w) && w === w.toUpperCase()) return w;
+    if (/^[A-Za-z]{2}$/.test(w) && w === w.toUpperCase() && !/^(NO|OF|ON|IN|OR|TO|AT|BY|IS|AN)$/.test(w)) return w;
+    if (w.indexOf('\u0001') >= 0) return w.replace('NA\u0001', 'N/A');
     return w.toLowerCase().replace(/^([a-z])/, function (c) { return c.toUpperCase(); });
   }).join('');
 }
@@ -200,7 +224,7 @@ function pmFindColumns(values) {
 }
 
 if (typeof module !== 'undefined') module.exports = {
-  pmParseIsci: pmParseIsci, pmJobsInTaskName: pmJobsInTaskName, pmCompletedAt: pmCompletedAt,
+  pmParseIsci: pmParseIsci, pmJobsInTaskName: pmJobsInTaskName, pmCompletedAt: pmCompletedAt, pmPlannedOn: pmPlannedOn,
   pmTalentFromLines: pmTalentFromLines, pmCompleteWhy: pmCompleteWhy, pmNormalizeTalent: pmNormalizeTalent, pmRankScriptDocs: pmRankScriptDocs,
   pmPickTask: pmPickTask, pmYearMatches: pmYearMatches, pmTaskTrusted: pmTaskTrusted, pmFindColumns: pmFindColumns, pmFindSubtask: pmFindSubtask, PM_DOT: PM_DOT
 };

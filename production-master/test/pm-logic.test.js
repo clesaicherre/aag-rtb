@@ -86,6 +86,18 @@ eq(L.pmYearMatches(['Copywriting', 'Upload to FTP'], L.pmParseIsci('TCC 3002-30-
 eq(L.pmYearMatches(['SSP_TCC 3002-30-26 - Service.docx'], L.pmParseIsci('TCC 3002-30-26'), false), true); // script doc proves it
 eq(L.pmYearMatches(['Edit - COUN 1012-30-25'], L.pmParseIsci('COUN 1012-30-27'), true), false); // own year project, but ISCIs say another year
 
+// COMPLETE shows the Edit's due date until it is checked off
+const tchEdits = [{ name: 'Edit - TCH 1031-05-27 - 2027 Squeezeback (Vis Rev of TCH 1776)', completed: false, due_on: '2026-12-18' },
+  { name: 'Edit - TCH 1032-05-27 - 2026 Snipe', completed: true, completed_at: '2026-12-15T20:00:00Z', due_on: '2026-12-15' }];
+eq(L.pmPlannedOn('TV', tchEdits, L.pmParseIsci('TCH 1031-05-27')), '2026-12-18');
+eq(L.pmPlannedOn('TV', tchEdits, L.pmParseIsci('TCH 1032-05-27')), null); // done: the real date is used
+eq(L.pmPlannedOn('RADIO', [{ name: 'Upload to FTP', completed: false, due_on: '2027-01-04' }, { name: 'Upload to Amplifi', completed: false, due_on: '2027-01-02' }], null), '2027-01-02');
+eq(L.pmPlannedOn('TV', [{ name: 'Edit - TCH 1031-05-27', completed: false }], L.pmParseIsci('TCH 1031-05-27')), null); // no due date
+
+// Talent written as in the scripts
+eq(L.pmTalentFromLines(['TALENT: N/A, NO AUDIO', 'TV REV/TAG:']), 'N/A, No Audio');
+eq(L.pmNormalizeTalent('JOHN/MARY'), 'John/Mary');
+
 // Column layout of the real tabs (header row 3)
 const video = [['Production Master | Video'], ['', '', '', 'DATE', 'SCRIPT'],
   ['Editor', 'ISCI + Title', '', 'COMPLETE', 'WRITTEN', 'APPROVED', 'SENT', 'TALENT', 'RECEIVED']];
