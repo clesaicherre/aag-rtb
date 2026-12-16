@@ -11,6 +11,8 @@ Fills four columns on the **VIDEO** and **AUDIO** tabs of the *2026 MPG Producti
 | **WRITTEN** | ● | when the request's **Copywriting** subtask is checked off |
 | **APPROVED** | ● | when the request's **Script Approval** subtask is checked off |
 | **TALENT** | the talent from the spot's script, e.g. `Ben & Randi` | as soon as the script is attached; kept up to date until Script Approval is checked off |
+| **SENT** | ● | when **Send script to talent** (radio) / **Send script to audio talent** (TV) is checked off |
+| **RECEIVED** | ● | when **Receive audio from talent** / **Receive audio track from talent** is checked off |
 | **SHIPPED?** (Radio) | ● | when all of the request's Upload subtasks (FTP, Amplifi, Dropbox) are checked off |
 | **Preview Links** (TV) | ● | when the spot's **Send Links - Preview** subtask is checked off |
 
@@ -91,3 +93,18 @@ log shows how long each part of a run took.
 
 `node production-master/test/pm-logic.test.js` checks the parsing against real request names,
 scripts and sheet rows.
+
+## Radio row colors
+
+**Production Sync → Set up radio row colors** (run once) colors each row on both sheets' AUDIO tabs,
+the same way the VIDEO tab works:
+
+| Color | When | Wins over |
+|---|---|---|
+| grey | SHIPPED? has ● | green, blue |
+| green | RECEIVED has ● | blue |
+| blue | COMPLETE is today | |
+
+These are ordinary conditional-formatting rules, so colors change the moment a cell changes, not at the
+next sync. The tab's old whole-row rules for these columns are replaced; every other rule is kept.
+Running it again is safe.

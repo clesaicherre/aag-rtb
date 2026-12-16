@@ -234,7 +234,8 @@ function pmFindColumns(values) {
     var complete = row.indexOf('COMPLETE');
     if (complete < 0) continue;
     var cols = { headerRow: r, complete: complete, written: row.indexOf('WRITTEN'),
-      approved: row.indexOf('APPROVED'), talent: row.indexOf('TALENT'), isci: -1, preview: -1, shipped: row.indexOf('SHIPPED?') };
+      approved: row.indexOf('APPROVED'), talent: row.indexOf('TALENT'), isci: -1, preview: -1, shipped: row.indexOf('SHIPPED?'),
+      sent: row.indexOf('SENT'), received: row.indexOf('RECEIVED') };
     for (var pc = 0; pc < row.length; pc++) if (/^PREVIEW\s*LINKS?$/.test(row[pc])) { cols.preview = pc; break; }
     for (var c = 0; c < row.length; c++) if (/ISCI/.test(row[c])) { cols.isci = c; break; }
     if (cols.isci < 0) { // header cell can be an IMPORTRANGE error; use the column that holds ISCIs

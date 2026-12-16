@@ -115,6 +115,12 @@ const sas = [{ name: 'Pre-Production:' }, { name: 'Copywriting', completed: true
   { name: 'Upload to Dropbox & send to Jess', completed: true, completed_at: '2026-12-16T19:51:32.450Z' }];
 eq(L.pmCompletedAt('RADIO', sas, L.pmParseIsci('SAS 3001-00-27')), '2026-12-16T19:51:32.450Z');
 eq(L.pmFindSubtask(sas, /^script\s*approval\b/i).completed, true);
+// SENT / RECEIVED: radio and TV name the steps a little differently
+const SENT = /^send\s+script\s+to\b.*\btalent\b/i, RECV = /^receive\s+audio\b/i;
+eq(L.pmFindSubtask([{ name: 'Send script to talent' }], SENT).name, 'Send script to talent');
+eq(L.pmFindSubtask([{ name: 'Send script to audio talent' }], SENT).name, 'Send script to audio talent');
+eq(L.pmFindSubtask([{ name: 'Receive audio from talent' }], RECV).name, 'Receive audio from talent');
+eq(L.pmFindSubtask([{ name: 'Receive audio track from talent' }], RECV).name, 'Receive audio track from talent');
 
 eq(L.pmRadioShipped(sas), true);
 eq(L.pmRadioShipped([{ name: 'Upload to FTP', completed: true }, { name: 'Upload to Amplifi ', completed: false }]), false);
@@ -127,13 +133,13 @@ eq(L.pmNormalizeTalent('JOHN/MARY'), 'John/Mary');
 // Column layout of the real tabs (header row 3)
 const video = [['Production Master | Video'], ['', '', '', 'DATE', 'SCRIPT'],
   ['Editor', 'ISCI + Title', '', 'COMPLETE', 'WRITTEN', 'APPROVED', 'SENT', 'TALENT', 'RECEIVED']];
-eq(L.pmFindColumns(video), { headerRow: 2, complete: 3, written: 4, approved: 5, talent: 7, isci: 1, preview: -1, shipped: -1 });
+eq(L.pmFindColumns(video), { headerRow: 2, complete: 3, written: 4, approved: 5, talent: 7, isci: 1, preview: -1, shipped: -1, sent: 6, received: 8 });
 video[2].push('Sent For\nApproval', 'Preview\nLinks', 'SHIPPED?');
 eq(L.pmFindColumns(video).preview, 10);
 const audio = [['Production Master | AUDIO'], ['', '', 'DATE'],
   ['#ERROR!', '', 'COMPLETE', 'WRITTEN', 'APPROVED', 'SENT', 'TALENT', 'PRODUCER'],
   ['WORLD 3002-30-26 - Q1/Q2 Branding', 30, '', '●']];
-eq(L.pmFindColumns(audio), { headerRow: 2, complete: 2, written: 3, approved: 4, talent: 6, isci: 0, preview: -1, shipped: -1 });
+eq(L.pmFindColumns(audio), { headerRow: 2, complete: 2, written: 3, approved: 4, talent: 6, isci: 0, preview: -1, shipped: -1, sent: 5, received: -1 });
 audio[2].push('RECEIVED', 'SHIPPED?', 'NOTES');
 eq(L.pmFindColumns(audio).shipped, 9);
 
