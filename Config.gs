@@ -11,6 +11,7 @@ var TAB_GROUPS = 'RTB Groups';
 var TAB_RECURRING = 'RTB Recurring';
 var TAB_QUEUE = 'Accrual Queue';
 var TAB_SPLITS = 'RTB Splits';
+var TAB_ADJUST = 'RTB Adjustments';
 
 var DEFAULT_SETTINGS = [
   ['ASANA_TV_PROJECT_NAME', '{YEAR} - TV Projects', 'Asana project names; {YEAR} is filled in from the billing month'],
@@ -59,6 +60,17 @@ var DEFAULT_SPLITS = [
   ['AAG 7614', 'AFM, AGV, BGMC, CADI, CHEV, GGR, HGR, HGV, KGV, KGR, KRA, LFM, NAS, NRA, SAS, TAS, TCC, TCH, TGR, TSA', 'vAuto Art Cards'],
   ['AAG 1655', 'ALL', 'Family Plan Explainer - General'],
   ['AAG 1656', 'ALL', 'Family Plan Explainer - No Car Wash']
+];
+
+// One-off changes to single jobs: move to a later month, or split into a set number of installments.
+var DEFAULT_ADJUST = [
+  ['AAG 6733', '2027-01', '', 'High Mileage Program (split across all stores) — moved to January'],
+  ['AAG 3666', '2027-01', '', 'LFM On Hold Message — moved to January'],
+  ['AAG 3681', '2027-01', '', 'LFM 8x8 AutoAttendant Message — moved to January'],
+  ['AAG 3683', '2027-01', '', 'LFM Voicemail Greeting Message — moved to January'],
+  ['LFM 2620', '', 4, '4 installments, shipping too'],
+  ['LFM 2621', '', 4, '4 installments, shipping too'],
+  ['NAS 5006', '', 4, 'My26 Final Pricing — 4 installments']
 ];
 
 var DEFAULT_GROUPS = [
@@ -117,6 +129,26 @@ function ensureConfigTabs_() {
       if (upd && was === upd.from.replace(/\s/g, '').toUpperCase()) spTab.getRange(si + 1, 2).setValue(upd.to);
     }
   }
+  var adj = ss.getSheetByName(TAB_ADJUST);
+  if (!adj) {
+    adj = ss.insertSheet(TAB_ADJUST, ss.getNumSheets());
+    adj.getRange(1, 1, 1, 4).setValues([['Job (e.g. AAG 6733)', 'Bill in month (YYYY-MM; blank = no move)', 'Installments (blank = automatic)', 'Note']]);
+    adj.getRange(1, 1, 1, 4).setFontWeight('bold');
+    adj.getRange('B:B').setNumberFormat('@');
+    adj.setFrozenRows(1);
+  }
+  // Each seed row is added once; a row someone deletes is not put back.
+  var adjVals = adj.getDataRange().getValues(), have = {};
+  adjVals.forEach(function (r) { have[String(r[0]).trim().toUpperCase()] = 1; });
+  var seeded = String(PropertiesService.getDocumentProperties().getProperty('RTB_ADJUST_SEEDED') || '').split(',');
+  var add = DEFAULT_ADJUST.filter(function (d) { return !have[d[0]] && seeded.indexOf(d[0]) < 0; });
+  if (add.length) {
+    adj.getRange(adj.getLastRow() + 1, 1, add.length, 4).setValues(add);
+    adj.autoResizeColumns(1, 4);
+  }
+  if (add.length) PropertiesService.getDocumentProperties().setProperty('RTB_ADJUST_SEEDED',
+    seeded.concat(add.map(function (d) { return d[0]; })).filter(String).join(','));
+
   if (!ss.getSheetByName(TAB_RECURRING)) {
     var r = ss.insertSheet(TAB_RECURRING, ss.getNumSheets());
     var start = latest ? latest.key : '';
@@ -179,6 +211,16 @@ function loadConfig_() {
     var m = /([A-Z]{2,6})\s*(\d{4})/.exec(String(r[0] || '').toUpperCase());
     var codes = String(r[1] || '').split(/[,;\/]/).map(function (c) { return c.trim().toUpperCase(); }).filter(String);
     if (m && codes.length) cfg.splits[m[1] + ' ' + m[2]] = codes;
+  });
+
+  cfg.adjust = {};
+  var adSheet = ss.getSheetByName(TAB_ADJUST);
+  if (adSheet) adSheet.getDataRange().getValues().slice(1).forEach(function (r) {
+    var m = /([A-Z]{2,6})\s*(\d{4})/.exec(String(r[0] || '').toUpperCase());
+    if (!m) return;
+    var month = normKey_(r[1]), parts = Math.floor(Number(r[2]) || 0);
+    if (!/^\d{4}-\d{2}$/.test(month)) month = '';
+    if (month || parts > 1) cfg.adjust[m[1] + ' ' + m[2]] = { month: month, parts: parts > 1 ? Math.min(parts, 12) : 0 };
   });
 
   ss.getSheetByName(TAB_RECURRING).getDataRange().getValues().slice(1).forEach(function (r) {

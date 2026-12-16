@@ -67,6 +67,10 @@ To move or spread any single line by hand, click the line, then use
    - **RTB Recurring**: AutoFlyte and Mystery Shops, read from November.
    - **RTB Groups**: Upstate / RDU / AVL / Fort Myers members. *Check these.*
    - **RTB Splits**: AAG jobs that only some stores pay for (job number → store codes).
+   - **RTB Adjustments**: one-off changes to single jobs. Column B moves a job to a later month
+     (YYYY-MM): old Accruals tab rows and Open Accrual Queue lines for it are queued for that month.
+     Column C splits a job into that many installments (shipping too), whether or not the store is
+     over budget. Rebuild the month after editing it.
    - **RTB Config**: settings and rates. *Fill in `TOGGL_WORKSPACE_ID`* (the number in your
      Toggl reports URL).
    - **Accrual Queue**: the running list of everything moved to a later month.

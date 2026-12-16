@@ -29,7 +29,7 @@ function onOpen() {
 // Tabs the script uses behind the scenes. Month tabs (e.g. "December 26") are not included.
 function helperTabs_() {
   var ss = SpreadsheetApp.getActive();
-  return [TAB_CONFIG, TAB_STORES, TAB_GROUPS, TAB_SPLITS, TAB_RECURRING, TAB_QUEUE, 'Toggl Check', TAB_RATE_CHECK, TAB_RATE_HISTORY]
+  return [TAB_CONFIG, TAB_STORES, TAB_GROUPS, TAB_SPLITS, TAB_ADJUST, TAB_RECURRING, TAB_QUEUE, 'Toggl Check', TAB_RATE_CHECK, TAB_RATE_HISTORY]
     .map(function (n) { return ss.getSheetByName(n); }).filter(function (sh) { return sh; });
 }
 
@@ -133,6 +133,8 @@ function buildMonth_(targetKey) {
 
   // 1. Accruals owed to this month or earlier
   progress_('Step 1 of 6: pulling accruals from Accrual Queue and the old Accruals tab…');
+  var adjMoved = applyAdjustMoves_(cfg, targetKey);
+  if (adjMoved) log.push(adjMoved + ' Accrual Queue line(s) moved to a later month, as set on RTB Adjustments.');
   var queue = readQueue_();
   var billedRows = [];
   queue.forEach(function (q) {
@@ -149,6 +151,10 @@ function buildMonth_(targetKey) {
   var ws = asanaWorkspace_(cfg);
   var projects = resolveProjects_(cfg, ws, targetKey);
   var later = asanaLaterJobs_(cfg, ws, projects, targetKey);
+  Object.keys(cfg.adjust).forEach(function (k) { // RTB Adjustments moves win over Asana
+    var a = cfg.adjust[k];
+    if (a.month && a.month > targetKey) later[k] = { month: a.month, request: k, adjust: true };
+  });
   var oldTab = carryOldAccruals_(cfg, targetKey, lines, aagLines, later);
 
   cfg.recurring.forEach(function (rc) {
@@ -274,11 +280,16 @@ function buildMonth_(targetKey) {
   cfg.stores.forEach(function (s) {
     if (s.code === 'AAG') return;
     var mine = lines.filter(function (l) { return l.store === s.code; });
+    mine.forEach(function (l) {
+      var p = l.deferrable && parseJobName(/^shipping|^translation/i.test(l.label) ? l.jobRef : l.label);
+      var a = p && cfg.adjust[p.prefix + ' ' + p.job];
+      if (a && a.parts) l.forceSplit = a.parts;
+    });
     var fit = fitBudget(mine, s.budget, 0, Number(cfg.settings.MAX_INSTALLMENTS || 3));
     results[s.code] = fit;
     fit.queued.forEach(function (q) {
       newQueue.push([s.code, q.line.label, q.line.amount, addMonths(targetKey, q.monthOffset), q.line.section,
-        q.line.unit, q.n ? 'Installment ' + q.n + ' of ' + q.of + ' (over budget in ' + targetKey + ')' : 'Moved — over budget in ' + targetKey, 'Open', '']);
+        q.line.unit, q.forced ? 'Installment ' + q.n + ' of ' + q.of + ' (set on RTB Adjustments in ' + targetKey + ')' : q.n ? 'Installment ' + q.n + ' of ' + q.of + ' (over budget in ' + targetKey + ')' : 'Moved — over budget in ' + targetKey, 'Open', '']);
     });
   });
 
@@ -305,7 +316,7 @@ function buildMonth_(targetKey) {
   if (over.length) log.push('STILL over budget (TOTAL in red) — notify Jess: ' + over.join(', '));
   log.push(flagged + ' line(s) highlighted yellow need a price or a delivery count.');
   if (skippedQueued.length) log.push('Not priced from Asana (already on Accrual Queue): ' + skippedQueued.join('; ') + '.');
-  if (oldTab.moved) log.push(oldTab.moved + ' old Accruals tab item(s) moved to Accrual Queue for a later month, as set in Asana: ' + oldTab.movedJobs.join('; ') + '.');
+  if (oldTab.moved) log.push(oldTab.moved + ' old Accruals tab item(s) moved to Accrual Queue for a later month, as set in Asana or on RTB Adjustments: ' + oldTab.movedJobs.join('; ') + '.');
   if (oldTab.carried || oldTab.skipped) log.push(oldTab.carried + ' item(s) from the old Accruals tab (not struck through) carried into this month' +
     (oldTab.skipped ? '; ' + oldTab.skipped + ' already billed on an earlier tab were skipped' : '') + '.');
   if (tidy.deleted) log.push('Accruals tab: ' + tidy.deleted + ' struck-through row(s) from earlier months deleted.');
@@ -589,6 +600,24 @@ function tabNameOf_(v) {
   return String(v || '').trim();
 }
 
+/** Open Accrual Queue lines for a job moved on RTB Adjustments get that job's new month. */
+function applyAdjustMoves_(cfg, targetKey) {
+  var sh = SpreadsheetApp.getActive().getSheetByName(TAB_QUEUE);
+  if (!sh || sh.getLastRow() < 2) return 0;
+  var vals = sh.getDataRange().getValues(), n = 0;
+  for (var i = 1; i < vals.length; i++) {
+    if (String(vals[i][7]).trim() !== 'Open') continue;
+    var month = normKey_(vals[i][3]);
+    if (!month || month > targetKey) continue;
+    var p = parseJobName(/^shipping|^translation/i.test(String(vals[i][1])) ? vals[i][5] : vals[i][1]) || parseJobName(vals[i][5]);
+    var a = p && cfg.adjust[p.prefix + ' ' + p.job];
+    if (!a || !a.month || a.month <= targetKey) continue;
+    sh.getRange(i + 1, 4).setValue(a.month);
+    n++;
+  }
+  return n;
+}
+
 function reopenQueueFor_(tabName) {
   var sh = SpreadsheetApp.getActive().getSheetByName(TAB_QUEUE);
   if (!sh) return;
@@ -596,7 +625,7 @@ function reopenQueueFor_(tabName) {
   for (var i = vals.length - 1; i >= 1; i--) {
     if (tabNameOf_(vals[i][8]) === tabName) sh.getRange(i + 1, 8, 1, 2).setValues([['Open', '']]);
     // Lines this tab pushed into later months are removed; the rebuild recreates them.
-    if (/over budget in /.test(String(vals[i][6])) && String(vals[i][6]).indexOf(monthKeyFromTabName(tabName)) >= 0 && String(vals[i][7]) === 'Open') {
+    if (/over budget in |set on RTB Adjustments in /.test(String(vals[i][6])) && String(vals[i][6]).indexOf(monthKeyFromTabName(tabName)) >= 0 && String(vals[i][7]) === 'Open') {
       sh.deleteRow(i + 1);
     }
   }
@@ -628,7 +657,7 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines, later) {
   var section = null, lastJob = null, n = {};
   var moving = null; // TV/Radio request being moved to a later month; ends with a Shipping row
   var endMove = function () {
-    if (moving && !moving.shipped) newRows = newRows.concat(movedRows_(cfg, moving, 'Shipping', 0, ' — no shipping; $0 row kept so it is not missed'));
+    if (moving && !moving.shipped && !moving.adjust) newRows = newRows.concat(movedRows_(cfg, moving, 'Shipping', 0, ' — no shipping; $0 row kept so it is not missed'));
     moving = null;
   };
   for (var r = 0; r < vals.length; r++) {
@@ -650,7 +679,7 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines, later) {
     if (moving && (isShip ? !laterMonth : moving.request !== (laterMonth && laterMonth.request))) endMove();
     if (laterMonth) {
       var sec0 = section || (p && p.artType ? 'Digital/Art' : p && p.len ? 'TV' : jp0.len ? 'TV' : 'Other');
-      var mv = moving || { month: laterMonth.month, request: laterMonth.request, section: sec0, payer: oldTabPayer_(cfg, jp0.prefix, lastJob.label), tabName: tabName };
+      var mv = moving || { month: laterMonth.month, request: laterMonth.request, adjust: laterMonth.adjust, section: sec0, payer: oldTabPayer_(cfg, jp0.prefix, lastJob.label), tabName: tabName };
       mv.job = laterMonth.request;
       newRows = newRows.concat(movedRows_(cfg, mv, label, amt, ''));
       if (isShip) mv.shipped = true;
@@ -697,7 +726,7 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines, later) {
     out.carried++;
   }
   endMove();
-  marks.forEach(function (row) { q.getRange(row, 7, 1, 2).setValues([['Old Accruals tab row — moved to a later month (Asana Billing Month)', 'Moved']]); });
+  marks.forEach(function (row) { q.getRange(row, 7, 1, 2).setValues([['Old Accruals tab row — moved to a later month (Asana Billing Month or RTB Adjustments)', 'Moved']]); });
   if (newRows.length) q.getRange(q.getLastRow() + 1, 1, newRows.length, 9).setValues(newRows);
   // Strike through what moved into this month; the next month's run deletes struck rows.
   if (strike.length) sh.getRangeList(strike.map(function (x) { return 'A' + x + ':C' + x; })).setFontLine('line-through');
@@ -720,7 +749,7 @@ function movedRows_(cfg, mv, label, amt, why) {
   var rows = mv.payer.kind === 'split' ? tmp : tmp.concat(tmpAag);
   return rows.map(function (l) {
     return [l.store, label + (l.label.indexOf(label) === 0 ? l.label.slice(label.length).replace(/ \((Split|Bill) [^)]*\)/, '') : ''), l.amount, mv.month,
-      mv.section, mv.job, 'Asana Billing Month is ' + mv.month + ' — moved from the Accruals tab (' + mv.tabName + ' build)' + why, 'Open', ''];
+      mv.section, mv.job, (mv.adjust ? 'Set on RTB Adjustments to bill in ' + mv.month : 'Asana Billing Month is ' + mv.month) + ' — moved from the Accruals tab (' + mv.tabName + ' build)' + why, 'Open', ''];
   });
 }
 

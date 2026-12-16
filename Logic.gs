@@ -351,9 +351,47 @@ function fitBudget(lines, budget, tolerance, maxSplit) {
   var queued = [];
   var working = lines.slice();
   var actions = [];
+  var forcedActions = [];
 
-  if (!(budget > 0) || before <= cap) {
-    return { lines: working, queued: queued, before: before, after: before, status: before > cap ? 'OVER (no budget set)' : 'OK', actions: actions };
+  // Jobs given a set number of installments (RTB Adjustments): split first, budget or not.
+  var splitUnit = function (u, n, forced) {
+    u.lines.forEach(function (l) {
+      var parts = splitAmount(l.amount, n);
+      var nowLine = shallowCopy(l);
+      nowLine.amount = parts[0];
+      nowLine.label = withInstallment(l.label, 1, n);
+      nowLine.deferrable = false;
+      replaceLine(working, l, nowLine);
+      for (var i = 1; i < n; i++) {
+        var later = shallowCopy(l);
+        later.amount = parts[i];
+        later.label = withInstallment(l.label, i + 1, n);
+        later.deferrable = false;
+        queued.push({ line: later, monthOffset: i, n: i + 1, of: n, forced: forced });
+      }
+    });
+  };
+  var forcedUnits = {};
+  working.forEach(function (l) {
+    if (!l.deferrable || !l.unit) return;
+    var u = forcedUnits[l.unit] = forcedUnits[l.unit] || { lines: [], n: 0 };
+    u.lines.push(l);
+    if (l.forceSplit > 1) u.n = Math.max(u.n, l.forceSplit);
+  });
+  Object.keys(forcedUnits).forEach(function (k) {
+    var u = forcedUnits[k];
+    if (!(u.n > 1)) return;
+    splitUnit(u, u.n, true);
+    forcedActions.push('Split ' + u.lines[0].label + ' over ' + u.n + ' months (set on RTB Adjustments)' +
+      (u.lines.length > 1 ? ' (shipping split too)' : ''));
+  });
+  var base = total(working);
+
+  if (!(budget > 0) || base <= cap) {
+    return { lines: working, queued: queued, before: before, after: base, actions: actions, forcedActions: forcedActions,
+      status: base > cap ? 'OVER (no budget set)' : before > cap
+        ? 'Within budget after splitting $' + round2(before - base).toFixed(2) + ' into later months (was $' + round2(before - budget).toFixed(2) + ' over budget) — tell Jess'
+        : 'OK' };
   }
 
   var guard = 0;
@@ -381,27 +419,13 @@ function fitBudget(lines, budget, tolerance, maxSplit) {
       chosen = list.sort(function (a, b) { return b.amount - a.amount; })[0];
       n = maxSplit;
     }
-    chosen.lines.forEach(function (l) {
-      var parts = splitAmount(l.amount, n);
-      var nowLine = shallowCopy(l);
-      nowLine.amount = parts[0];
-      nowLine.label = withInstallment(l.label, 1, n);
-      nowLine.deferrable = false;
-      replaceLine(working, l, nowLine);
-      for (var i = 1; i < n; i++) {
-        var later = shallowCopy(l);
-        later.amount = parts[i];
-        later.label = withInstallment(l.label, i + 1, n);
-        later.deferrable = false;
-        queued.push({ line: later, monthOffset: i, n: i + 1, of: n });
-      }
-    });
+    splitUnit(chosen, n, false);
     actions.push('Split ' + chosen.lines[0].label + ' over ' + n + ' months' +
       (chosen.lines.length > 1 ? ' (shipping split too)' : ''));
   }
   var after = total(working);
   return {
-    lines: working, queued: queued, before: before, after: after, actions: actions,
+    lines: working, queued: queued, before: before, after: after, actions: actions, forcedActions: forcedActions,
     status: after > cap ? 'STILL OVER — notify Jess'
       : 'Within budget after splitting $' + round2(before - after).toFixed(2) + ' into later months (was $' +
         round2(before - budget).toFixed(2) + ' over budget) — tell Jess'
