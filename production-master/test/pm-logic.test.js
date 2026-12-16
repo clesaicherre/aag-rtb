@@ -74,6 +74,18 @@ eq(L.pmPickTask(cands, L.pmParseIsci('TCH 2469-15-26')).gid, 'carried');
 eq(L.pmPickTask([{ gid: 'a', created_at: '2026-12-11', yy: null, projectYear: 2027 }], L.pmParseIsci('COUN 1012-30-27')).gid, 'a');
 eq(L.pmPickTask([{ gid: 'a', created_at: '2026-12-11', yy: null, projectYear: 2027 }], L.pmParseIsci('COUN 1012-30-25')), null);
 
+// A request in next year's project must prove it is for this row's year (TCH 1031 is reused every year)
+const tch27 = { gid: 't', yy: null, projectYear: 2027 };
+const tchSubs = ['Copywriting', 'Script Approval', 'Edit - TCH 1031-05-27 - 2027 Squeezeback', 'Edit - TCH 1032-05-27'];
+const tch26row = L.pmParseIsci('TCH 1031-05-26 - WCSC CBS Billboard'), tch27row = L.pmParseIsci('TCH 1031-05-27');
+eq(L.pmTaskTrusted(tch27, tch26row), false);
+eq(L.pmYearMatches(tchSubs, tch26row, L.pmTaskTrusted(tch27, tch26row)), false); // 2026 row: not this request
+eq(L.pmYearMatches(tchSubs, tch27row, L.pmTaskTrusted(tch27, tch27row)), true);  // 2027 row: fine
+eq(L.pmYearMatches(['Copywriting', 'Upload to FTP'], L.pmParseIsci('TCC 3002-30-27'), true), null); // radio, own year: ok
+eq(L.pmYearMatches(['Copywriting', 'Upload to FTP'], L.pmParseIsci('TCC 3002-30-26'), false), false); // radio, next year's project: unproven
+eq(L.pmYearMatches(['SSP_TCC 3002-30-26 - Service.docx'], L.pmParseIsci('TCC 3002-30-26'), false), true); // script doc proves it
+eq(L.pmYearMatches(['Edit - COUN 1012-30-25'], L.pmParseIsci('COUN 1012-30-27'), true), false); // own year project, but ISCIs say another year
+
 // Column layout of the real tabs (header row 3)
 const video = [['Production Master | Video'], ['', '', '', 'DATE', 'SCRIPT'],
   ['Editor', 'ISCI + Title', '', 'COMPLETE', 'WRITTEN', 'APPROVED', 'SENT', 'TALENT', 'RECEIVED']];

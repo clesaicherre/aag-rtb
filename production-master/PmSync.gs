@@ -218,9 +218,17 @@ function pmFillFromTask_(w) {
   var written = pmIsDone(pmFindSubtask(subs, /^copywriting\b/i));
   var approved = pmIsDone(pmFindSubtask(subs, /^script\s*approval\b/i));
   var docs = null, docLines = {}, docErr = {}, out = { cells: 0, rows: 0, waiting: [], errors: [] };
+  var subNames = subs.map(function (s) { return s.name; });
 
   w.rows.forEach(function (x) {
     var n = 0, why = [];
+    // Job numbers repeat each year: make sure this request is for this row's year before writing.
+    var trusted = pmTaskTrusted(w.task, x.isci), yearOk = pmYearMatches(subNames, x.isci, trusted);
+    if (yearOk === false && !trusted) {
+      if (docs === null) docs = pmScriptDocs_(w.task.gid);
+      yearOk = pmYearMatches(docs.map(function (d) { return d.name; }), x.isci, false);
+    }
+    if (yearOk === false) return; // a different year's spot with the same job number
     if (x.need.written) {
       if (written) n += pmSet_(x, x.cols.written, PM_DOT); else why.push('WRITTEN: Copywriting not checked off');
     }

@@ -148,6 +148,34 @@ function pmPickTask(candidates, isci) {
   return ok[0];
 }
 
+/**
+ * Does this request really belong to the row's year? A job number is reused every year
+ * (TCH 1031-05-26 and TCH 1031-05-27 are different spots), and request names often leave the
+ * year off. names = subtask and attachment names, which carry full ISCIs.
+ * Returns true (an ISCI for this job has the row's year), false (only other years), or
+ * null (no ISCI for this job found). trusted = the request names the year, or sits in the
+ * row's own year project; an untrusted request (next year's project) needs a true.
+ */
+function pmYearMatches(names, isci, trusted) {
+  var seen = false, hit = false;
+  (names || []).forEach(function (nm) {
+    var re = /(?:^|[^A-Z])([A-Z]{2,6})\s*(\d{4})-(\d{2})-(\d{2})(?!\d)/g, m;
+    while ((m = re.exec(String(nm || '').toUpperCase()))) {
+      if (m[1] !== isci.prefix || m[2] !== isci.job) continue;
+      seen = true;
+      if (m[4] === isci.yy) hit = true;
+    }
+  });
+  if (hit) return true;
+  if (seen) return false;
+  return trusted ? null : false;
+}
+
+/** True if the request names the row's year or is in that year's project. */
+function pmTaskTrusted(task, isci) {
+  return !!task.yy || task.projectYear === 2000 + Number(isci.yy);
+}
+
 /** Finds the header row (the one with COMPLETE) and the columns this sync fills. 0-based. */
 function pmFindColumns(values) {
   for (var r = 0; r < Math.min(values.length, 8); r++) {
@@ -174,5 +202,5 @@ function pmFindColumns(values) {
 if (typeof module !== 'undefined') module.exports = {
   pmParseIsci: pmParseIsci, pmJobsInTaskName: pmJobsInTaskName, pmCompletedAt: pmCompletedAt,
   pmTalentFromLines: pmTalentFromLines, pmCompleteWhy: pmCompleteWhy, pmNormalizeTalent: pmNormalizeTalent, pmRankScriptDocs: pmRankScriptDocs,
-  pmPickTask: pmPickTask, pmFindColumns: pmFindColumns, pmFindSubtask: pmFindSubtask, PM_DOT: PM_DOT
+  pmPickTask: pmPickTask, pmYearMatches: pmYearMatches, pmTaskTrusted: pmTaskTrusted, pmFindColumns: pmFindColumns, pmFindSubtask: pmFindSubtask, PM_DOT: PM_DOT
 };
