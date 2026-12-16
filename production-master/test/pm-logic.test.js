@@ -109,6 +109,13 @@ eq(L.pmSpotSubtask(tchAll, L.pmParseIsci('TCH 1034-05-27'), PREV), null); // not
 const lst24 = [{ name: 'Edit - LST 1024-15-27 - Evergreen [AEA: do not assign to anyone]' }, { name: 'Send Links - Preview' }, { name: 'Send Links - Broadcast [Assign to Cory]' }];
 eq(L.pmSpotSubtask(lst24, L.pmParseIsci('LST 1024-15-27'), PREV).exact, true);
 
+// On Hold messages end with 'Upload to Dropbox & send to Jess' (real SAS 3001-00-27 request)
+const sas = [{ name: 'Pre-Production:' }, { name: 'Copywriting', completed: true }, { name: 'Script approval ', completed: true },
+  { name: 'AEA approves Spot', completed: false },
+  { name: 'Upload to Dropbox & send to Jess', completed: true, completed_at: '2026-12-16T19:51:32.450Z' }];
+eq(L.pmCompletedAt('RADIO', sas, L.pmParseIsci('SAS 3001-00-27')), '2026-12-16T19:51:32.450Z');
+eq(L.pmFindSubtask(sas, /^script\s*approval\b/i).completed, true);
+
 // Talent written as in the scripts
 eq(L.pmTalentFromLines(['TALENT: N/A, NO AUDIO', 'TV REV/TAG:']), 'N/A, No Audio');
 eq(L.pmNormalizeTalent('JOHN/MARY'), 'John/Mary');

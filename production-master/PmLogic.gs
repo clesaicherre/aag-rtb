@@ -38,10 +38,13 @@ function pmFindSubtask(subtasks, re) {
 
 function pmIsDone(st) { return !!(st && st.completed); }
 
+// Radio's last step: 'Upload to FTP', 'Upload to Amplifi', or 'Upload to Dropbox & send to Jess' (On Hold messages).
+var PM_UPLOAD_RE = /upload\s+to\s+(ftp|amplifi|dropbox)/i;
+
 /**
  * Completion time for the COMPLETE column, or null if not done yet.
  *   TV:    the 'Edit - <ISCI>' subtask for this spot (or the only Edit subtask).
- *   Radio: 'Upload to FTP' or 'Upload to Amplifi', whichever was checked off first.
+ *   Radio: 'Upload to FTP', 'Upload to Amplifi' or 'Upload to Dropbox …', whichever was checked off first.
  */
 function pmCompletedAt(kind, subtasks, isci) {
   subtasks = subtasks || [];
@@ -56,7 +59,7 @@ function pmCompletedAt(kind, subtasks, isci) {
     return pick && pick.completed && pick.completed_at ? pick.completed_at : null;
   }
   var ups = subtasks.filter(function (s) {
-    return /upload\s+to\s+(ftp|amplifi)/i.test(String(s.name || '')) && s.completed && s.completed_at;
+    return PM_UPLOAD_RE.test(String(s.name || '')) && s.completed && s.completed_at;
   }).map(function (s) { return s.completed_at; }).sort();
   return ups.length ? ups[0] : null;
 }
@@ -78,7 +81,7 @@ function pmPlannedOn(kind, subtasks, isci) {
     return pick && !pick.completed && pick.due_on ? pick.due_on : null;
   }
   var dues = subtasks.filter(function (s) {
-    return /upload\s+to\s+(ftp|amplifi)/i.test(String(s.name || '')) && !s.completed && s.due_on;
+    return PM_UPLOAD_RE.test(String(s.name || '')) && !s.completed && s.due_on;
   }).map(function (s) { return s.due_on; }).sort();
   return dues.length ? dues[0] : null;
 }
@@ -112,8 +115,8 @@ function pmCompleteWhy(kind, subtasks, isci) {
     if (!mine.length && edits.length > 1) return 'no Edit subtask names ' + key + ' (there are ' + edits.length + ' Edit subtasks)';
     return '"' + String((mine[0] || edits[0]).name).replace(/\s*\[.*?\]\s*/g, ' ').trim() + '" not checked off yet';
   }
-  var ups = subtasks.filter(function (s) { return /upload\s+to\s+(ftp|amplifi)/i.test(String(s.name || '')); });
-  if (!ups.length) return 'no "Upload to FTP" or "Upload to Amplifi" subtask on the request';
+  var ups = subtasks.filter(function (s) { return PM_UPLOAD_RE.test(String(s.name || '')); });
+  if (!ups.length) return 'no "Upload to FTP", "Upload to Amplifi" or "Upload to Dropbox" subtask on the request';
   return '"' + ups.map(function (s) { return String(s.name).trim(); }).join('" / "') + '" not checked off yet';
 }
 

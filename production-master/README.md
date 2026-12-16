@@ -7,7 +7,7 @@ Fills four columns on the **VIDEO** and **AUDIO** tabs of the *2026 MPG Producti
 | Column | Filled with | When |
 |---|---|---|
 | **COMPLETE** (TV) | the date the spot's **Edit - &lt;ISCI&gt;** subtask was checked off; until then, that subtask's **due date** | per spot, so a 3-spot request fills each row as each edit is done |
-| **COMPLETE** (Radio) | the date **Upload to FTP** or **Upload to Amplifi** was checked off (whichever came first); until then, the upload's due date | |
+| **COMPLETE** (Radio) | the date **Upload to FTP**, **Upload to Amplifi** or **Upload to Dropbox** (On Hold messages) was checked off (whichever came first); until then, the upload's due date | |
 | **WRITTEN** | ● | when the request's **Copywriting** subtask is checked off |
 | **APPROVED** | ● | when the request's **Script Approval** subtask is checked off |
 | **TALENT** | the talent from the spot's script, e.g. `Ben & Randi` | as soon as the script is attached; kept up to date until Script Approval is checked off |

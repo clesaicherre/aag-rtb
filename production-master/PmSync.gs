@@ -3,7 +3,7 @@
  * VIDEO and AUDIO tabs of the 2026 and 2027 MPG Production Masters from Asana.
  *
  *   COMPLETE  TV: date the spot's 'Edit - <ISCI>' subtask was checked off.
- *             Radio: date 'Upload to FTP' or 'Upload to Amplifi' was checked off.
+ *             Radio: date 'Upload to FTP', 'Upload to Amplifi' or 'Upload to Dropbox' was checked off.
  *   WRITTEN   ● once the request's 'Copywriting' subtask is checked off.
  *   APPROVED  ● once the request's 'Script Approval' subtask is checked off.
  *   TALENT    read from the spot's script (Google Doc attached to the request),
