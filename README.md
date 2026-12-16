@@ -9,6 +9,10 @@ front of the workbook. The tab uses the same layout as the tabs you build by han
 1. **Pulls in accruals first.** It bills every line on the **Accrual Queue** tab that is due
    this month *or any earlier month*. It also lists anything on the old **Accruals** tab tagged
    with this month (e.g. `DEC`) at the top of the new tab, for you to place by hand.
+   - If Asana now sets a later **Billing Month** for a job on the old Accruals tab (e.g. Jan in
+     *2027 - TV Projects*), that job is moved to the Accrual Queue for that month instead of being
+     billed now. A TV/Radio request moved this way always gets a Shipping row, at $0 if it had none.
+     When that month is built, the job is billed from the queue and not priced again from Asana.
 2. **Adds recurring charges** from **RTB Recurring**: AutoFlyte, Mystery Shops, COL hosting.
 3. **TV and Radio from Asana.** It takes every task in *{year} - TV Projects* / *Radio Projects*
    whose **Billing Month** is the month you're building, and keeps only AAG store codes.
@@ -30,7 +34,9 @@ front of the workbook. The tab uses the same layout as the tabs you build by han
    - It labels each store's first EB as "1 Free EB Deployment". A second EB gets a $175
      deployment line, highlighted for you to confirm.
    - Art tasks set to this Billing Month that have no Toggl time are listed at $0 and highlighted.
-5. **Shared AAG jobs are split across stores.** It reads `(Split between KRA, NRA, TRA)` or
+5. **Shared AAG jobs are split across stores.** The **RTB Splits** tab comes first: list a job
+   (`AAG 7612`) and the stores that pay (`CADI`, or `KRA, KGR, KGV`, a group name, `ALL` or `AAG`).
+   Otherwise it reads a list of store codes in the name (`… - AFM, AGV`), or it reads `(Split between KRA, NRA, TRA)` or
    "all locations" from the name, or group words like *Upstate*, *RDU*, *AVL*, *Fort Myers*
    (set on **RTB Groups**). `BILL TO AAG` jobs go in the AAG block. An AAG job with no split
    noted goes in the AAG block, highlighted with "confirm with Jess".
@@ -60,6 +66,7 @@ To move or spread any single line by hand, click the line, then use
    - **RTB Stores**: codes, names and budgets, read from your November tab. *Check the budgets.*
    - **RTB Recurring**: AutoFlyte and Mystery Shops, read from November.
    - **RTB Groups**: Upstate / RDU / AVL / Fort Myers members. *Check these.*
+   - **RTB Splits**: AAG jobs that only some stores pay for (job number → store codes).
    - **RTB Config**: settings and rates. *Fill in `TOGGL_WORKSPACE_ID`* (the number in your
      Toggl reports URL).
    - **Accrual Queue**: the running list of everything moved to a later month.

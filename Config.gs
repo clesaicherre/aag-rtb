@@ -10,6 +10,7 @@ var TAB_STORES = 'RTB Stores';
 var TAB_GROUPS = 'RTB Groups';
 var TAB_RECURRING = 'RTB Recurring';
 var TAB_QUEUE = 'Accrual Queue';
+var TAB_SPLITS = 'RTB Splits';
 
 var DEFAULT_SETTINGS = [
   ['ASANA_TV_PROJECT_NAME', '{YEAR} - TV Projects', 'Asana project names; {YEAR} is filled in from the billing month'],
@@ -43,6 +44,17 @@ var DEFAULT_RATES = [
   ['TV_VERTICAL', 500, 'Vertical video - custom'],
   ['TV_REV_V', 670, 'Rev: V Only (any length) - used for Disc Change'],
   ['RADIO_60', 295, ''], ['RADIO_30', 290, ''], ['RADIO_15', 235, ''], ['RADIO_10', 235, ''], ['RADIO_5', 235, '']
+];
+
+// AAG jobs that only some stores pay for. Checked before anything in the Asana name.
+var DEFAULT_SPLITS = [
+  ['AAG 7612', 'CADI', 'vAuto In-Transit Notice'],
+  ['AAG 7558', 'KRA, KGR, KGV', 'Service Specials - Dec'],
+  ['AAG 7559', 'TCH, TRA, TGR, TSA, KGR, KRA, KGV, SAS, HGR, NRA, NAS', 'Service Specials - Dec / Holiday Theme'],
+  ['AAG 7561', 'AFM, AGV', 'Service Specials - Acura - Dec'],
+  ['AAG 7614', 'AFM, AGV, BGMC, CADI, CHEV, GGR, HGR, HGV, KGV, KGR, KRA, LFM, NAS, NRA, SAS, TAS, TCC, TCH, TGR, TSA', 'vAuto Art Cards'],
+  ['AAG 1655', 'ALL', 'Family Plan Explainer - General'],
+  ['AAG 1656', 'ALL', 'Family Plan Explainer - No Car Wash']
 ];
 
 var DEFAULT_GROUPS = [
@@ -86,6 +98,13 @@ function ensureConfigTabs_() {
     g.getRange(grows.length + 2, 1).setValue('ALL left blank = every store marked "Yes" on RTB Stores.');
     g.autoResizeColumns(1, 3);
   }
+  if (!ss.getSheetByName(TAB_SPLITS)) {
+    var sp = ss.insertSheet(TAB_SPLITS, ss.getNumSheets());
+    var sprows = [['Job (e.g. AAG 7612)', 'Stores that pay (codes, a group name, ALL, or AAG)', 'Note']].concat(DEFAULT_SPLITS);
+    sp.getRange(1, 1, sprows.length, 3).setValues(sprows);
+    sp.getRange(1, 1, 1, 3).setFontWeight('bold');
+    sp.autoResizeColumns(1, 3);
+  }
   if (!ss.getSheetByName(TAB_RECURRING)) {
     var r = ss.insertSheet(TAB_RECURRING, ss.getNumSheets());
     var start = latest ? latest.key : '';
@@ -108,7 +127,7 @@ function ensureConfigTabs_() {
 /** Reads all config tabs into one object. */
 function loadConfig_() {
   var ss = SpreadsheetApp.getActive();
-  var cfg = { settings: {}, rates: {}, stores: [], storeByCode: {}, aliases: {}, groups: {}, groupKeywords: {}, recurring: [] };
+  var cfg = { settings: {}, rates: {}, stores: [], storeByCode: {}, aliases: {}, groups: {}, groupKeywords: {}, splits: {}, recurring: [] };
 
   ss.getSheetByName(TAB_CONFIG).getDataRange().getValues().slice(1).forEach(function (r) {
     if (!r[0]) return;
@@ -142,6 +161,13 @@ function loadConfig_() {
     cfg.groups.ALL = cfg.stores.filter(function (s) { return s.inAll; }).map(function (s) { return s.code; });
   }
   delete cfg.groupKeywords.ALL; // 'all locations' is handled by the split-between parser
+
+  var spSheet = ss.getSheetByName(TAB_SPLITS);
+  if (spSheet) spSheet.getDataRange().getValues().slice(1).forEach(function (r) {
+    var m = /([A-Z]{2,6})\s*(\d{4})/.exec(String(r[0] || '').toUpperCase());
+    var codes = String(r[1] || '').split(/[,;\/]/).map(function (c) { return c.trim().toUpperCase(); }).filter(String);
+    if (m && codes.length) cfg.splits[m[1] + ' ' + m[2]] = codes;
+  });
 
   ss.getSheetByName(TAB_RECURRING).getDataRange().getValues().slice(1).forEach(function (r) {
     if (!r[0] || r[2] === '') return;

@@ -115,10 +115,12 @@ function progress_(msg, seconds) {
 /* --------------------------------------------------------------------- */
 
 function buildMonth_(targetKey) {
+  PROJECT_TASKS_ = {};
   reopenQueueFor_(tabNameFor(targetKey)); // anything marked billed on this tab is billed again by this build
   var tidy = prepareAccrualsTab_(tabNameFor(targetKey));
   var budgetsSet = applyBudgetUpdate_();
   var cfg = loadConfig_();
+  CFG_ALL_ = cfg.groups.ALL.map(function (c) { return cfg.aliases[c] || c; });
   var log = [];
   if (budgetsSet) log.push('Monthly budgets updated on RTB Stores for ' + budgetsSet + ' stores.');
   var imported = importLegacyInstallments_(cfg);
@@ -136,14 +138,17 @@ function buildMonth_(targetKey) {
     if (q.status !== 'Open' || !q.month || q.month > targetKey) return;
     var store = cfg.aliases[q.store] || q.store;
     if (!cfg.storeByCode[store]) { log.push('Accrual for unknown store "' + q.store + '" skipped: ' + q.item); return; }
-    var l = { store: store, shared: /^AAG\b/i.test(q.item) && !isShootLine(q.item), section: isShootLine(q.item) ? 'Other' : normSection_(q.section), unit: 'Q:' + (q.job || q.item), jobRef: q.job, label: q.item,
+    var l = { store: store, shared: (/^AAG\b/i.test(q.item) || (/^shipping/i.test(q.item) && /^AAG\b/i.test(q.job))) && !isShootLine(q.item), section: isShootLine(q.item) ? 'Other' : normSection_(q.section), unit: 'Q:' + (q.job || q.item), jobRef: q.job, label: q.item,
       amount: q.amount, deferrable: false, source: 'Accrual', note: q.month < targetKey ? 'Accrued from ' + q.month : 'Accrual' };
     if (store === 'AAG') aagLines.push(l); else lines.push(l);
     billedRows.push(q.row);
   });
 
-  // 1b. Old free-form Accruals tab: every row not struck through
-  var oldTab = carryOldAccruals_(cfg, targetKey, lines, aagLines);
+  // 1b. Old free-form Accruals tab: every row not struck through, unless Asana now bills it later
+  var ws = asanaWorkspace_(cfg);
+  var projects = resolveProjects_(cfg, ws, targetKey);
+  var later = asanaLaterJobs_(cfg, ws, projects, targetKey);
+  var oldTab = carryOldAccruals_(cfg, targetKey, lines, aagLines, later);
 
   cfg.recurring.forEach(function (rc) {
     if (rc.first && rc.first > targetKey) return;
@@ -154,12 +159,23 @@ function buildMonth_(targetKey) {
 
   // 3. TV and Radio from Asana
   progress_('Step 2 of 6: reading TV and Radio projects in Asana…');
-  var ws = asanaWorkspace_(cfg);
-  var projects = resolveProjects_(cfg, ws, targetKey);
   var excluded = String(cfg.settings.EXCLUDE_BILLING_STATUSES || '').split(',').map(function (s) { return s.trim().toLowerCase(); }).filter(String);
+  // Jobs moved from the Accruals tab to Accrual Queue are billed from the queue, never priced again.
+  var queuedJobs = {};
+  queue.forEach(function (q) {
+    if (!/^Asana Billing Month is/.test(q.why)) return;
+    var qp = parseJobName(q.item);
+    if (qp) queuedJobs[qp.prefix + ' ' + qp.job] = 1;
+  });
+  var skippedQueued = [];
   var keep = function (t) {
     var st = String(customValue_(t, String(cfg.settings.ASANA_BILLING_STATUS_FIELD)) || '').toLowerCase();
-    return excluded.indexOf(st) < 0;
+    if (excluded.indexOf(st) >= 0) return false;
+    var tp = parseJobName(t.name);
+    if (tp) for (var n = Number(tp.job); n <= Number(tp.rangeEnd || tp.job); n++) {
+      if (queuedJobs[tp.prefix + ' ' + n]) { skippedQueued.push(t.name); return false; }
+    }
+    return true;
   };
 
   var distUsed = {}; // request form + TV/Radio -> job already charged its distribution
@@ -287,6 +303,8 @@ function buildMonth_(targetKey) {
   if (adjusted.length) log.push('Were over budget, now within it after splitting jobs over later months (TOTAL in yellow) — tell Jess: ' + adjusted.join(', '));
   if (over.length) log.push('STILL over budget (TOTAL in red) — notify Jess: ' + over.join(', '));
   log.push(flagged + ' line(s) highlighted yellow need a price or a delivery count.');
+  if (skippedQueued.length) log.push('Not priced from Asana (already on Accrual Queue): ' + skippedQueued.join('; ') + '.');
+  if (oldTab.moved) log.push(oldTab.moved + ' old Accruals tab item(s) moved to Accrual Queue for a later month, as set in Asana: ' + oldTab.movedJobs.join('; ') + '.');
   if (oldTab.carried || oldTab.skipped) log.push(oldTab.carried + ' item(s) from the old Accruals tab (not struck through) carried into this month' +
     (oldTab.skipped ? '; ' + oldTab.skipped + ' already billed on an earlier tab were skipped' : '') + '.');
   if (tidy.deleted) log.push('Accruals tab: ' + tidy.deleted + ' struck-through row(s) from earlier months deleted.');
@@ -352,21 +370,15 @@ function groupCarriedByRequest_(lines, projects, cfg) {
 function asanaRequestIndex_(projectGids) {
   var index = {};
   projectGids.forEach(function (gid) {
-    var offset = null;
-    for (var page = 0; page < 40; page++) {
-      var r = asanaGet_('/projects/' + gid + '/tasks', { opt_fields: 'name', limit: 100, offset: offset });
-      (r.data || []).forEach(function (t) {
-        var m = /^([A-Z]{2,6}(?:\/[A-Z]{2,6})*)\s+(\d{4})-(\d{4})\b/.exec(String(t.name || '').trim());
-        if (!m) return;
-        var lo = Number(m[2]), hi = Number(m[3]);
-        if (!(hi > lo && hi - lo <= 30)) return;
-        m[1].split('/').forEach(function (p) {
-          for (var n = lo; n <= hi; n++) index[p + ' ' + n] = p + ' ' + lo + '-' + hi;
-        });
+    asanaProjectTasks_(gid).forEach(function (t) {
+      var m = /^([A-Z]{2,6}(?:\/[A-Z]{2,6})*)\s+(\d{4})-(\d{4})\b/.exec(String(t.name || '').trim());
+      if (!m) return;
+      var lo = Number(m[2]), hi = Number(m[3]);
+      if (!(hi > lo && hi - lo <= 30)) return;
+      m[1].split('/').forEach(function (p) {
+        for (var n = lo; n <= hi; n++) index[p + ' ' + n] = p + ' ' + lo + '-' + hi;
       });
-      offset = r.next_page && r.next_page.offset;
-      if (!offset) break;
-    }
+    });
   });
   return index;
 }
@@ -392,9 +404,11 @@ function addJob_(cfg, lines, aagLines, payer, section, unit, items, flag) {
   var nShares = payer.shares.length;
   var who = payer.group ? payer.group + ' (' + payer.shares.join(', ') + ')' : payer.shares.join(', ');
   // Show the split in the line name (as on past tabs) when it came from the form or the default.
-  var suffix = payer.source === 'form' ? ' (Bill across ' + payer.shares.join(', ') + ')'
-    : payer.source === 'default' ? ' (Split between all locations)' : '';
+  var allStores = payer.group === 'All locations';
+  var suffix = payer.source === 'default' || (payer.source === 'splits' && allStores) ? ' (Split between all locations)'
+    : payer.source === 'form' || payer.source === 'splits' ? ' (Bill across ' + payer.shares.join(', ') + ')' : '';
   var why = payer.source === 'form' ? ' — from request form billing notes'
+    : payer.source === 'splits' ? ' — stores set on the RTB Splits tab'
     : payer.source === 'default' ? ' — no split noted, so split across all stores' : '';
   items.forEach(function (it) {
     if (suffix && !/split|bill (across|evenly)/i.test(it.label)) it = Object.assign({}, it, { label: it.label + suffix });
@@ -556,7 +570,7 @@ function readQueue_() {
     var r = vals[i];
     if (!r[0] && !r[1]) continue;
     out.push({ row: i + 1, store: String(r[0]).trim().toUpperCase(), item: String(r[1]), amount: r[2] === '' ? null : Number(r[2]),
-      month: normKey_(r[3]), section: r[4], job: String(r[5] || ''), status: String(r[7] || 'Open').trim() || 'Open' });
+      month: normKey_(r[3]), section: r[4], job: String(r[5] || ''), why: String(r[6] || ''), status: String(r[7] || 'Open').trim() || 'Open' });
   }
   return out;
 }
@@ -593,8 +607,9 @@ function reopenQueueFor_(tabName) {
  * Each carried row is logged once in Accrual Queue (status "Carried"), so it is not
  * billed again next month even if nobody strikes it through.
  */
-function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
-  var out = { carried: 0, skipped: 0 };
+function carryOldAccruals_(cfg, targetKey, lines, aagLines, later) {
+  var out = { carried: 0, skipped: 0, moved: 0, movedJobs: [] };
+  later = later || {};
   var ss = SpreadsheetApp.getActive();
   var sh = ss.getSheetByName('Accruals');
   if (!sh || sh.getLastRow() < 1) return out;
@@ -607,20 +622,44 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
   for (var i = 1; i < qv.length; i++) {
     if (String(qv[i][7]).trim() === 'Carried') seen[String(qv[i][5])] = { row: i + 1, note: String(qv[i][6]) };
   }
-  var newRows = [], strike = [];
+  var newRows = [], strike = [], marks = [];
   var section = null, lastJob = null, n = {};
+  var moving = null; // TV/Radio request being moved to a later month; ends with a Shipping row
+  var endMove = function () {
+    if (moving && !moving.shipped) newRows = newRows.concat(movedRows_(cfg, moving, 'Shipping', 0, ' — no shipping; $0 row kept so it is not missed'));
+    moving = null;
+  };
   for (var r = 0; r < vals.length; r++) {
     var label = String(vals[r][0] || '').replace(/\s+/g, ' ').trim();
     var amt = vals[r][2];
     if (/shoot sheet|^subject:|autoflyte/i.test(label)) break; // shoot pictures and reminders start here
-    if (!label && amt === '') { section = null; lastJob = null; continue; }
-    if (/^(tv|radio|digital|art|digital\/art)$/i.test(label)) { section = normSection_(label); lastJob = null; continue; }
+    if (!label && amt === '') { endMove(); section = null; lastJob = null; continue; }
+    if (/^(tv|radio|digital|art|digital\/art)$/i.test(label)) { endMove(); section = normSection_(label); lastJob = null; continue; }
     if (typeof amt !== 'number' || !label) continue;
     var struck = fonts[r][0] === 'line-through' || fonts[r][2] === 'line-through';
     var isShip = /^shipping/i.test(label);
     var p = parseJobName(label);
     if (!isShip) lastJob = { label: label, p: p };
     if (struck) continue; // already billed
+
+    // Asana's Billing Month for this job is after the month being built: queue it for that month.
+    var jp0 = isShip ? (lastJob && lastJob.p) : p;
+    var laterMonth = jp0 && later[jp0.prefix + ' ' + jp0.job];
+    if (moving && (isShip ? !laterMonth : moving.request !== (laterMonth && laterMonth.request))) endMove();
+    if (laterMonth) {
+      var sec0 = section || (p && p.artType ? 'Digital/Art' : p && p.len ? 'TV' : jp0.len ? 'TV' : 'Other');
+      var mv = moving || { month: laterMonth.month, request: laterMonth.request, section: sec0, payer: oldTabPayer_(cfg, jp0.prefix, lastJob.label), tabName: tabName };
+      mv.job = laterMonth.request;
+      newRows = newRows.concat(movedRows_(cfg, mv, label, amt, ''));
+      if (isShip) mv.shipped = true;
+      moving = (sec0 === 'TV' || sec0 === 'Radio') && !isShip ? mv : null;
+      if (!isShip) { out.moved++; out.movedJobs.push(label.split(' - ')[0] + ' → ' + laterMonth.month); }
+      strike.push(r + 1);
+      var k0 = 'Accruals tab: ' + label + ' | ' + amt;
+      if (seen[k0]) marks.push(seen[k0].row); // carried by an earlier build of this month: no longer
+      continue;
+    }
+    endMove();
     if (amt === 0) { strike.push(r + 1); continue; } // nothing to bill; struck so next month's run removes it
 
     var key = 'Accruals tab: ' + label + ' | ' + amt;
@@ -634,10 +673,7 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
     var jp = isShip ? (lastJob && lastJob.p) : p;
     var prefix = jp ? jp.prefix : String(label.split(/\s+/)[0]).toUpperCase();
     var sec = section || (p && p.artType ? 'Digital/Art' : p && p.len ? 'TV' : 'Other');
-    var payer = resolvePayer(prefix, label + (isShip && lastJob ? ' ' + lastJob.label : ''), cfg);
-    if (payer.kind === 'none') {
-      payer = { kind: 'aag', shares: [], flag: 'From old Accruals tab — store not recognised, place by hand' };
-    }
+    var payer = oldTabPayer_(cfg, prefix, label + (isShip && lastJob ? ' ' + lastJob.label : ''));
     var item = { label: label, amount: amt, note: 'From old Accruals tab' + (vals[r][3] ? ' (' + vals[r][3] + ')' : '') };
     if (payer.kind === 'store') {
       lines.push({ store: payer.shares[0], section: sec, unit: 'O:' + key, jobRef: isShip && lastJob ? lastJob.label : label, label: label, amount: amt,
@@ -658,11 +694,81 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
     }
     out.carried++;
   }
+  endMove();
+  marks.forEach(function (row) { q.getRange(row, 7, 1, 2).setValues([['Old Accruals tab row — moved to a later month (Asana Billing Month)', 'Moved']]); });
   if (newRows.length) q.getRange(q.getLastRow() + 1, 1, newRows.length, 9).setValues(newRows);
   // Strike through what moved into this month; the next month's run deletes struck rows.
   if (strike.length) sh.getRangeList(strike.map(function (x) { return 'A' + x + ':C' + x; })).setFontLine('line-through');
   out.struck = strike.length;
   return out;
+}
+
+function oldTabPayer_(cfg, prefix, text) {
+  var payer = resolvePayer(prefix, text, cfg);
+  if (payer.kind === 'none') payer = { kind: 'aag', shares: [], flag: 'From old Accruals tab — store not recognised, place by hand' };
+  return payer;
+}
+
+/** Accrual Queue rows (one per paying store) for an old Accruals tab line moved to a later month. */
+function movedRows_(cfg, mv, label, amt, why) {
+  var tmp = [], tmpAag = [];
+  var item = { label: label, amount: amt };
+  if (mv.payer.kind === 'split' && Math.round(amt * 100) % 100 !== 0) item.amount = round2(amt * mv.payer.shares.length); // a share, not the full cost
+  addJob_(cfg, tmp, tmpAag, mv.payer, mv.section, 'MOVE', [item]);
+  var rows = mv.payer.kind === 'split' ? tmp : tmp.concat(tmpAag);
+  return rows.map(function (l) {
+    return [l.store, label + (l.label.indexOf(label) === 0 ? l.label.slice(label.length).replace(/ \((Split|Bill) [^)]*\)/, '') : ''), l.amount, mv.month,
+      mv.section, mv.job, 'Asana Billing Month is ' + mv.month + ' — moved from the Accruals tab (' + mv.tabName + ' build)' + why, 'Open', ''];
+  });
+}
+
+/**
+ * Jobs whose Asana Billing Month is after the month being built: "PREFIX NNNN" -> {month, request}.
+ * Reads this year's TV and Radio projects and next year's TV, Radio and Art projects.
+ */
+function asanaLaterJobs_(cfg, ws, projects, targetKey) {
+  var out = {}, k = parseMonthKey(targetKey);
+  var lists = [{ gids: [projects.TV[0], projects.RADIO[0]], year: k.y }];
+  var next = [];
+  ['TV', 'RADIO', 'ART'].forEach(function (kind) {
+    var gid = asanaFindProject_(ws, String(cfg.settings['ASANA_' + kind + '_PROJECT_NAME']).replace('{YEAR}', k.y + 1));
+    if (gid) next.push(gid);
+  });
+  if (next.length) lists.push({ gids: next, year: k.y + 1 });
+  var months = MONTH_NAMES.map(function (m) { return m.slice(0, 3).toLowerCase(); });
+  lists.forEach(function (list) {
+    list.gids.forEach(function (gid) {
+      asanaProjectTasks_(gid).forEach(function (t) {
+        var f = (t.custom_fields || []).filter(function (c) { return c.gid === String(cfg.settings.ASANA_BILLING_MONTH_FIELD); })[0];
+        var mi = f && f.display_value ? months.indexOf(String(f.display_value).trim().slice(0, 3).toLowerCase()) : -1;
+        if (mi < 0) return;
+        var key = monthKey(list.year, mi + 1);
+        if (key <= targetKey) return;
+        var m = /^([A-Z]{2,6}(?:\/[A-Z]{2,6})*)\s+(\d{4})(?:-(\d{4}))?\b/.exec(String(t.name || '').trim());
+        if (!m) return;
+        var lo = Number(m[2]), hi = m[3] ? Number(m[3]) : lo;
+        if (hi < lo || hi - lo > 30) hi = lo;
+        m[1].split('/').forEach(function (p) {
+          for (var n = lo; n <= hi; n++) out[p + ' ' + n] = { month: key, request: p + ' ' + lo + (hi > lo ? '-' + hi : '') };
+        });
+      });
+    });
+  });
+  return out;
+}
+
+/** Every top-level task in a project (name and custom fields), read once per build. */
+var PROJECT_TASKS_ = {};
+function asanaProjectTasks_(gid) {
+  if (PROJECT_TASKS_[gid]) return PROJECT_TASKS_[gid];
+  var all = [], offset = null;
+  for (var page = 0; page < 40; page++) {
+    var r = asanaGet_('/projects/' + gid + '/tasks', { opt_fields: 'name,custom_fields.gid,custom_fields.display_value', limit: 100, offset: offset });
+    all = all.concat(r.data || []);
+    offset = r.next_page && r.next_page.offset;
+    if (!offset) break;
+  }
+  return (PROJECT_TASKS_[gid] = all);
 }
 
 /* ------------------------- Accruals tab upkeep ------------------------- */
@@ -755,6 +861,7 @@ function prepareAccrualsTab_(tabName) {
  * style. Lines billed on this month's tab are struck through; lines owed to later months
  * follow, with their month in column D. The block is rewritten on every build.
  */
+var CFG_ALL_ = null; // stores in "all locations", set by the build
 function writeAccrualsBlock_(targetKey, tabName, prevLabels) {
   var ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(ACC_TAB), q = ss.getSheetByName(TAB_QUEUE);
   if (!sh || !q) return 0;
@@ -774,16 +881,19 @@ function writeAccrualsBlock_(targetKey, tabName, prevLabels) {
   // Same AAG / shoot line for several stores at the same amount -> one row naming the stores.
   var merged = [], byKey = {};
   items.forEach(function (it) {
-    var shared = /^AAG\b/i.test(it.label) || isShootLine(it.label);
+    var aagShip = /^shipping/i.test(it.label) && /^AAG\b/i.test(it.job); // shipping on a shared AAG request
+    var shared = /^AAG\b/i.test(it.label) || isShootLine(it.label) || aagShip;
     var k = shared ? [it.month, it.struck, it.label, it.amount, it.section].join('|') : null;
     if (k && byKey[k]) { byKey[k].stores.push(it.store); return; }
     var m = { store: shared ? 'AAG' : it.store, stores: [it.store], label: it.label, amount: it.amount, month: it.month,
-      section: it.section, job: shared ? it.label : it.job, struck: it.struck, shared: shared };
+      section: it.section, job: aagShip || /^AAG \d{4}(-\d{4})?$/.test(it.job) ? it.job : shared ? it.label : it.job, struck: it.struck, shared: shared, ship: aagShip };
     if (k) byKey[k] = m;
     merged.push(m);
   });
   merged.forEach(function (m) {
-    if (m.shared && !/split|bill (across|evenly)/i.test(m.label)) m.label += ' (' + m.stores.join(', ') + ')';
+    if (m.ship) return; // the job line above already names the stores
+    var all = (CFG_ALL_ || []).length && CFG_ALL_.every(function (c) { return m.stores.indexOf(c) >= 0; }) && m.stores.length === CFG_ALL_.length;
+    if (m.shared && !/split|bill (across|evenly)/i.test(m.label)) m.label += all ? ' (Split between all locations)' : ' (' + m.stores.join(', ') + ')';
     else if (!m.shared && !/^shipping/i.test(m.label) && m.label.toUpperCase().indexOf(m.store) !== 0) m.label = m.store + ' - ' + m.label;
   });
   var secOrder = { 'TV': 0, 'Radio': 1, 'Digital/Art': 2, 'Other': 3 };
@@ -805,7 +915,7 @@ function writeAccrualsBlock_(targetKey, tabName, prevLabels) {
   merged = merged.filter(function (m) {
     var ship = /^shipping/i.test(m.label), key = ship ? lastJob + ' > ' + m.label : m.label;
     if (!ship) lastJob = m.label;
-    if (m.amount === 0) return false;
+    if (m.amount === 0 && !(ship && !m.struck)) return false; // $0 shipping still owed stays listed
     return !m.struck || !!(prevLabels && prevLabels[key]);
   });
   if (!merged.length) return 0;

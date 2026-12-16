@@ -145,6 +145,10 @@ function resolvePayer(prefix, name, cfg, note) {
   if (store && store !== 'AAG') return { kind: 'store', shares: [store] };
   if (p !== 'AAG') return { kind: 'none', shares: [] };
 
+  // RTB Splits tab: a fixed list of stores for this job number wins over everything else.
+  var fixed = splitOverride(name, cfg);
+  if (fixed) return fixed;
+
   // Explicit instructions in the Asana name win, then the request form's BILLING NOTES,
   // then a group keyword in the name (Upstate, Raleigh...). Nothing noted -> all stores.
   var explicit = function (text) {
@@ -172,6 +176,11 @@ function resolvePayer(prefix, name, cfg, note) {
     if (st && st !== 'AAG') named[st] = 1;
   });
   if (Object.keys(named).length === 1) return { kind: 'store', shares: [Object.keys(named)[0]], source: 'name' };
+  // Several store codes listed (Service Specials - KRA, KGR, KGV Only) -> split between them.
+  var listed = (text.match(/\b[A-Z]{3,4}\b/g) || []).filter(function (c, i, a) {
+    return c !== 'AAG' && a.indexOf(c) === i && (cfg.aliases[c] || cfg.storeByCode[c]) && (cfg.aliases[c] || c) !== 'AAG';
+  });
+  if (Object.keys(named).length > 1) return { kind: 'split', shares: listed, source: 'name' };
 
   var keys = Object.keys(cfg.groupKeywords);
   for (var i = 0; i < keys.length; i++) {
@@ -187,6 +196,28 @@ function resolvePayer(prefix, name, cfg, note) {
     return { kind: 'split', shares: cfg.groups.ALL.slice(), group: 'All locations', source: 'default' };
   }
   return { kind: 'aag', shares: [], flag: 'AAG job with no split noted — confirm with Jess how to split' };
+}
+
+/** The RTB Splits row for the job (or any job in a range like AAG 1655-1656), as a payer. */
+function splitOverride(name, cfg) {
+  if (!cfg.splits) return null;
+  var p = parseJobName(name);
+  if (!p) return null;
+  var lo = Number(p.job), hi = p.rangeEnd ? Number(p.rangeEnd) : lo;
+  for (var n = lo; n <= hi && n - lo <= 30; n++) {
+    var codes = cfg.splits[p.prefix + ' ' + n];
+    if (!codes) continue;
+    if (codes.length === 1 && codes[0] === 'AAG') return { kind: 'aag', shares: [], source: 'splits' };
+    var shares = [], group = null;
+    codes.forEach(function (c) {
+      if (cfg.groups[c]) { shares = shares.concat(cfg.groups[c]); group = c === 'ALL' ? 'All locations' : c; }
+      else if (cfg.storeByCode[c] || cfg.aliases[c]) shares.push(c);
+    });
+    if (!shares.length) return null;
+    if (shares.length === 1) return { kind: 'store', shares: [cfg.aliases[shares[0]] || shares[0]], source: 'splits' };
+    return { kind: 'split', shares: shares, group: codes.length === 1 ? group : null, source: 'splits' };
+  }
+  return null;
 }
 
 /** Turns a list of share codes (may include aliases like CHEV) into {store: count}. */
@@ -383,7 +414,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     monthKey: monthKey, addMonths: addMonths, tabNameFor: tabNameFor, monthKeyFromTabName: monthKeyFromTabName,
     splitAmount: splitAmount, parseJobName: parseJobName, parseSpotSubtask: parseSpotSubtask,
-    priceTvSpot: priceTvSpot, priceRadioSpot: priceRadioSpot, resolvePayer: resolvePayer, isShootLine: isShootLine,
+    priceTvSpot: priceTvSpot, priceRadioSpot: priceRadioSpot, resolvePayer: resolvePayer, splitOverride: splitOverride, isShootLine: isShootLine,
     shareCounts: shareCounts, roundHours: roundHours, wbDiscountHours: wbDiscountHours,
     jobKeysInText: jobKeysInText, parseInstallment: parseInstallment, withInstallment: withInstallment,
     fitBudget: fitBudget, tvKindFromText: tvKindFromText, translationScripts: translationScripts, parseRequestCells: parseRequestCells
