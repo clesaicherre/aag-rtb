@@ -135,6 +135,7 @@ function pmSync(opts) {
       var values = sh.getRange(1, 1, sh.getLastRow(), Math.min(sh.getLastColumn(), 26)).getValues();
       var cols = pmFindColumns(values);
       if (!cols || cols.isci < 0) { res.errors.push(book.name + ' / ' + tabName + ': could not find the ISCI or COMPLETE column.'); return; }
+      if (kind === 'TV') cols.shipped = -1; // only radio's SHIPPED? is linked to Asana
       stamps.push({ sheet: sh, tz: tz, col: pmLastHeaderCol_(values[cols.headerRow]) });
       var talentNotes = cols.talent >= 0 ? sh.getRange(1, cols.talent + 1, values.length, 1).getNotes() : [];
       for (var r = cols.headerRow + 1; r < values.length; r++) {
@@ -155,7 +156,7 @@ function pmSync(opts) {
           continue;
         }
         // A finished request's rows only need a look if something on the sheet is still blank.
-        if (task.completed && !(need.complete || need.written || need.approved || need.talent || need.preview)) continue;
+        if (task.completed && !(need.complete || need.written || need.approved || need.talent || need.preview || need.shipped)) continue;
         if (!work[task.gid]) { work[task.gid] = { task: task, kind: kind, rows: [] }; order.push(task.gid); }
         work[task.gid].rows.push({ sheet: sh, tz: tz, row: r + 1, isci: isci, cols: cols, need: need,
           book: book.name, tab: tabName, label: String(values[r][cols.isci]).slice(0, 80) });
@@ -233,10 +234,10 @@ function pmNeeds_(row, cols, talentNote) {
   var isDate = Object.prototype.toString.call(cv) === '[object Date]';
   var n = { complete: blank(cols.complete) || isDate, completeHas: isDate ? cv : null,
     written: blank(cols.written), approved: blank(cols.approved), talent: blank(cols.talent) || ours,
-    talentHas: ours ? tv : null, preview: blank(cols.preview),
+    talentHas: ours ? tv : null, preview: blank(cols.preview), shipped: blank(cols.shipped),
     // Preview Links checked off on the sheet: check off 'Send Links - Preview' in Asana too.
     previewSet: cols.preview >= 0 && String(row[cols.preview] == null ? '' : row[cols.preview]).indexOf(PM_DOT) >= 0 };
-  n.any = n.complete || n.written || n.approved || n.talent || n.preview || n.previewSet;
+  n.any = n.complete || n.written || n.approved || n.talent || n.preview || n.previewSet || n.shipped;
   return n;
 }
 
@@ -259,6 +260,11 @@ function pmFillFromTask_(w) {
       yearOk = pmYearMatches(docs.map(function (d) { return d.name; }), x.isci, false);
     }
     if (yearOk === false) return; // a different year's spot with the same job number
+    // Radio SHIPPED?: once every Upload subtask is checked off. (TV isn't linked.)
+    if (x.need.shipped && w.kind === 'RADIO') {
+      if (pmRadioShipped(subs)) n += pmSet_(x, x.cols.shipped, PM_DOT);
+      else why.push('SHIPPED?: Upload subtask(s) not all checked off');
+    }
     if (x.need.preview || x.need.previewSet) {
       var prev = pmSpotSubtask(subs, x.isci, /^send\s+links\s*-\s*preview\b/i);
       if (!prev) { if (x.need.preview) why.push('PREVIEW LINKS: no "Send Links - Preview" subtask under this spot on the request'); }

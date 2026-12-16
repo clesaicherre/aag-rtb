@@ -116,6 +116,10 @@ const sas = [{ name: 'Pre-Production:' }, { name: 'Copywriting', completed: true
 eq(L.pmCompletedAt('RADIO', sas, L.pmParseIsci('SAS 3001-00-27')), '2026-12-16T19:51:32.450Z');
 eq(L.pmFindSubtask(sas, /^script\s*approval\b/i).completed, true);
 
+eq(L.pmRadioShipped(sas), true);
+eq(L.pmRadioShipped([{ name: 'Upload to FTP', completed: true }, { name: 'Upload to Amplifi ', completed: false }]), false);
+eq(L.pmRadioShipped([{ name: 'Copywriting', completed: true }]), false);
+
 // Talent written as in the scripts
 eq(L.pmTalentFromLines(['TALENT: N/A, NO AUDIO', 'TV REV/TAG:']), 'N/A, No Audio');
 eq(L.pmNormalizeTalent('JOHN/MARY'), 'John/Mary');
@@ -123,12 +127,14 @@ eq(L.pmNormalizeTalent('JOHN/MARY'), 'John/Mary');
 // Column layout of the real tabs (header row 3)
 const video = [['Production Master | Video'], ['', '', '', 'DATE', 'SCRIPT'],
   ['Editor', 'ISCI + Title', '', 'COMPLETE', 'WRITTEN', 'APPROVED', 'SENT', 'TALENT', 'RECEIVED']];
-eq(L.pmFindColumns(video), { headerRow: 2, complete: 3, written: 4, approved: 5, talent: 7, isci: 1, preview: -1 });
+eq(L.pmFindColumns(video), { headerRow: 2, complete: 3, written: 4, approved: 5, talent: 7, isci: 1, preview: -1, shipped: -1 });
 video[2].push('Sent For\nApproval', 'Preview\nLinks', 'SHIPPED?');
 eq(L.pmFindColumns(video).preview, 10);
 const audio = [['Production Master | AUDIO'], ['', '', 'DATE'],
   ['#ERROR!', '', 'COMPLETE', 'WRITTEN', 'APPROVED', 'SENT', 'TALENT', 'PRODUCER'],
   ['WORLD 3002-30-26 - Q1/Q2 Branding', 30, '', '●']];
-eq(L.pmFindColumns(audio), { headerRow: 2, complete: 2, written: 3, approved: 4, talent: 6, isci: 0, preview: -1 });
+eq(L.pmFindColumns(audio), { headerRow: 2, complete: 2, written: 3, approved: 4, talent: 6, isci: 0, preview: -1, shipped: -1 });
+audio[2].push('RECEIVED', 'SHIPPED?', 'NOTES');
+eq(L.pmFindColumns(audio).shipped, 9);
 
 console.log('ok - ' + n + ' checks passed');

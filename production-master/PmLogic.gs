@@ -104,6 +104,12 @@ function pmSpotSubtask(subtasks, isci, re) {
   return all.length === 1 ? { sub: all[0].sub, exact: false } : null;
 }
 
+/** Radio SHIPPED?: true once every Upload subtask (FTP, Amplifi, Dropbox) is checked off. */
+function pmRadioShipped(subtasks) {
+  var ups = (subtasks || []).filter(function (s) { return PM_UPLOAD_RE.test(String(s.name || '')); });
+  return ups.length > 0 && ups.every(function (s) { return !!s.completed; });
+}
+
 /** Why COMPLETE can't be filled yet, in words for the Sync Report tab. */
 function pmCompleteWhy(kind, subtasks, isci) {
   subtasks = subtasks || [];
@@ -228,7 +234,7 @@ function pmFindColumns(values) {
     var complete = row.indexOf('COMPLETE');
     if (complete < 0) continue;
     var cols = { headerRow: r, complete: complete, written: row.indexOf('WRITTEN'),
-      approved: row.indexOf('APPROVED'), talent: row.indexOf('TALENT'), isci: -1, preview: -1 };
+      approved: row.indexOf('APPROVED'), talent: row.indexOf('TALENT'), isci: -1, preview: -1, shipped: row.indexOf('SHIPPED?') };
     for (var pc = 0; pc < row.length; pc++) if (/^PREVIEW\s*LINKS?$/.test(row[pc])) { cols.preview = pc; break; }
     for (var c = 0; c < row.length; c++) if (/ISCI/.test(row[c])) { cols.isci = c; break; }
     if (cols.isci < 0) { // header cell can be an IMPORTRANGE error; use the column that holds ISCIs
@@ -248,5 +254,5 @@ function pmFindColumns(values) {
 if (typeof module !== 'undefined') module.exports = {
   pmParseIsci: pmParseIsci, pmJobsInTaskName: pmJobsInTaskName, pmCompletedAt: pmCompletedAt, pmPlannedOn: pmPlannedOn,
   pmTalentFromLines: pmTalentFromLines, pmCompleteWhy: pmCompleteWhy, pmNormalizeTalent: pmNormalizeTalent, pmRankScriptDocs: pmRankScriptDocs,
-  pmPickTask: pmPickTask, pmSpotSubtask: pmSpotSubtask, pmYearMatches: pmYearMatches, pmTaskTrusted: pmTaskTrusted, pmFindColumns: pmFindColumns, pmFindSubtask: pmFindSubtask, PM_DOT: PM_DOT
+  pmPickTask: pmPickTask, pmRadioShipped: pmRadioShipped, pmSpotSubtask: pmSpotSubtask, pmYearMatches: pmYearMatches, pmTaskTrusted: pmTaskTrusted, pmFindColumns: pmFindColumns, pmFindSubtask: pmFindSubtask, PM_DOT: PM_DOT
 };
