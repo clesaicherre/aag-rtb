@@ -47,10 +47,14 @@ var DEFAULT_RATES = [
 ];
 
 // AAG jobs that only some stores pay for. Checked before anything in the Asana name.
+// Old defaults replaced on an existing RTB Splits tab (only if the row was never edited).
+var SPLIT_UPDATES = {
+  'AAG 7559': { from: 'TCH, TRA, TGR, TSA, KGR, KRA, KGV, SAS, HGR, NRA, NAS', to: 'NAS, NRA, HGR, SAS, TCH, TRA, TGR, TSA' }
+};
 var DEFAULT_SPLITS = [
   ['AAG 7612', 'CADI', 'vAuto In-Transit Notice'],
   ['AAG 7558', 'KRA, KGR, KGV', 'Service Specials - Dec'],
-  ['AAG 7559', 'TCH, TRA, TGR, TSA, KGR, KRA, KGV, SAS, HGR, NRA, NAS', 'Service Specials - Dec / Holiday Theme'],
+  ['AAG 7559', 'NAS, NRA, HGR, SAS, TCH, TRA, TGR, TSA', 'Service Specials - Dec / Holiday Theme'],
   ['AAG 7561', 'AFM, AGV', 'Service Specials - Acura - Dec'],
   ['AAG 7614', 'AFM, AGV, BGMC, CADI, CHEV, GGR, HGR, HGV, KGV, KGR, KRA, LFM, NAS, NRA, SAS, TAS, TCC, TCH, TGR, TSA', 'vAuto Art Cards'],
   ['AAG 1655', 'ALL', 'Family Plan Explainer - General'],
@@ -104,6 +108,14 @@ function ensureConfigTabs_() {
     sp.getRange(1, 1, sprows.length, 3).setValues(sprows);
     sp.getRange(1, 1, 1, 3).setFontWeight('bold');
     sp.autoResizeColumns(1, 3);
+  } else {
+    // Rows still holding an old default are brought up to date; rows someone edited are left alone.
+    var spTab = ss.getSheetByName(TAB_SPLITS), spVals = spTab.getDataRange().getValues();
+    for (var si = 1; si < spVals.length; si++) {
+      var job = String(spVals[si][0] || '').trim(), was = String(spVals[si][1] || '').replace(/\s/g, '').toUpperCase();
+      var upd = SPLIT_UPDATES[job];
+      if (upd && was === upd.from.replace(/\s/g, '').toUpperCase()) spTab.getRange(si + 1, 2).setValue(upd.to);
+    }
   }
   if (!ss.getSheetByName(TAB_RECURRING)) {
     var r = ss.insertSheet(TAB_RECURRING, ss.getNumSheets());
