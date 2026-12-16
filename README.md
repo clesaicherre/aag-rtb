@@ -79,6 +79,25 @@ To move or spread any single line by hand, click the line, then use
    tab into the Accrual Queue, so December picks up all the second and third installments.
    This happens only once.
 
+## Rates and the rate check
+
+Rates come from the AAG rate card in Drive (*RateCard_AAG_2026_20260227_0924.xlsx*, "2026 AAG Rate"
+column; linked from the **AAG RTB Rules** tab). They are stored on **RTB Config**, and the build reads
+them from there, so change a rate on that tab and the next build uses it.
+
+Every build runs a **rate check** and writes the **Rate Check** tab (also: **AAG Billing → Check rates
+vs last month**). It shows:
+- **Rates on RTB Config**, compared with the rate card and with last month's build. A changed rate is
+  marked *Changed*, with the % difference. Each build saves its rates on the **Rate History** tab for this.
+- **Billed rates by type**: what every TV spot, radio spot, shipping and translation line on last
+  month's tab and this month's tab works out to (installments are multiplied back to the full cost;
+  shared AAG jobs use the full cost in the AAG block).
+- **Lines priced differently from the rate card**: *Out of line* (no rate matches) or *Check type*
+  (matches a different rate for that length, e.g. a "New" spot billed at the Donut rate).
+
+The 2027 rate card takes effect April 1, 2027. When it does, update the rates on RTB Config; that
+month's rate check will list every change.
+
 ## Things to know
 
 - **Deliveries.** Asana has no delivery count today, so shipping lines come out blank and

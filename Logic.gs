@@ -220,6 +220,58 @@ function splitOverride(name, cfg) {
   return null;
 }
 
+/**
+ * Rate check for one billed line: the rate it implies and whether that matches the rate card.
+ * full = the whole cost (AAG block column E) when the line is one store's share.
+ * Returns null for lines it cannot judge (art hours, on-hold messages, shares with no full cost).
+ * status: 'OK' | 'Check type' (matches another rate for that length) | 'Out of line'.
+ */
+function rateLineCheck(label, section, amount, rates, full) {
+  var s = String(label || '').trim();
+  var amt = typeof full === 'number' && full > 0 ? full : amount;
+  if (typeof amt !== 'number' || !(amt > 0) || !s) return null;
+  var inst = parseInstallment(s);
+  var total = inst ? amt * inst.of : amt;
+  var tol = inst ? inst.of + 0.5 : 0.5; // installments are often rounded to whole dollars by hand
+  var near = function (a, b) { return a != null && Math.abs(a - b) <= tol; };
+  var out = function (category, rate, implied, status, detail) {
+    return { category: category, rate: rate, implied: round2(implied), status: status, detail: detail || '' };
+  };
+
+  if (/^shipping/i.test(s)) {
+    if (section !== 'TV' && section !== 'Radio') return null;
+    var r = section === 'TV' ? rates.RATE_TV_SHIP : rates.RATE_RADIO_SHIP;
+    var n = Math.round(total / r);
+    if (n >= 1 && near(total, n * r)) return out(section + ' shipping (per delivery)', r, total / n, 'OK', n + ' deliver' + (n > 1 ? 'ies' : 'y'));
+    return out(section + ' shipping (per delivery)', r, total, 'Out of line', '$' + round2(total) + ' is not a whole number of $' + r + ' deliveries');
+  }
+  var tm = /^translations?\s*x\s*(\d+)/i.exec(s);
+  if (tm || /^translation/i.test(s)) {
+    var k = tm ? Number(tm[1]) : Math.max(1, Math.round(total / rates.RATE_TRANSLATION));
+    return out('Translation (per script)', rates.RATE_TRANSLATION, total / k, near(total, k * rates.RATE_TRANSLATION) ? 'OK' : 'Out of line', k + ' script' + (k > 1 ? 's' : ''));
+  }
+  if (section !== 'TV' && section !== 'Radio') return null;
+  var p = parseJobName(s);
+  if (!p || !p.len || !/^\d+$/.test(p.len) || Number(p.len) === 0) return null; // -00- = live read, EB video, on hold
+
+  var len = Number(p.len), cands = {};
+  if (section === 'Radio') {
+    var rr = priceRadioSpot(s, len, rates);
+    if (rr.amount == null) return null;
+    return out('Radio :' + len, rr.amount, total, near(total, rr.amount) ? 'OK' : 'Out of line');
+  }
+  var exp = priceTvSpot(s, len, rates);
+  ['NEW', 'DONUT', 'REV'].forEach(function (kind) { if (rates['TV_' + kind + '_' + len] != null) cands['TV :' + len + ' ' + kind.charAt(0) + kind.slice(1).toLowerCase()] = rates['TV_' + kind + '_' + len]; });
+  cands['TV Vertical'] = rates.TV_VERTICAL;
+  cands['TV Rev V Only (Disc Change)'] = rates.TV_REV_V;
+  var cat = exp.kind === 'Vertical' ? 'TV Vertical' : exp.kind === 'Rev V Only' ? 'TV Rev V Only (Disc Change)' : 'TV :' + len + ' ' + exp.kind;
+  if (exp.amount == null) return null;
+  if (near(total, exp.amount)) return out(cat, exp.amount, total, 'OK');
+  var other = Object.keys(cands).filter(function (c) { return near(total, cands[c]); })[0];
+  if (other) return out(cat, exp.amount, total, 'Check type', 'Billed at the ' + other + ' rate ($' + cands[other] + ')');
+  return out(cat, exp.amount, total, 'Out of line', 'No TV rate for :' + len + ' is $' + round2(total));
+}
+
 /** Turns a list of share codes (may include aliases like CHEV) into {store: count}. */
 function shareCounts(shares, cfg) {
   var out = {};
@@ -414,7 +466,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     monthKey: monthKey, addMonths: addMonths, tabNameFor: tabNameFor, monthKeyFromTabName: monthKeyFromTabName,
     splitAmount: splitAmount, parseJobName: parseJobName, parseSpotSubtask: parseSpotSubtask,
-    priceTvSpot: priceTvSpot, priceRadioSpot: priceRadioSpot, resolvePayer: resolvePayer, splitOverride: splitOverride, isShootLine: isShootLine,
+    priceTvSpot: priceTvSpot, priceRadioSpot: priceRadioSpot, resolvePayer: resolvePayer, splitOverride: splitOverride, rateLineCheck: rateLineCheck, isShootLine: isShootLine,
     shareCounts: shareCounts, roundHours: roundHours, wbDiscountHours: wbDiscountHours,
     jobKeysInText: jobKeysInText, parseInstallment: parseInstallment, withInstallment: withInstallment,
     fitBudget: fitBudget, tvKindFromText: tvKindFromText, translationScripts: translationScripts, parseRequestCells: parseRequestCells

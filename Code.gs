@@ -17,6 +17,7 @@ function onOpen() {
     .addItem('Defer / split selected line…', 'menuDeferSelected')
     .addSeparator()
     .addItem('Check Toggl time…', 'menuTogglCheck')
+    .addItem('Check rates vs last month', 'menuRateCheck')
     .addItem('Set API tokens…', 'menuSetTokens')
     .addItem('Create / refresh config tabs', 'menuSetup')
     .addSeparator()
@@ -28,7 +29,7 @@ function onOpen() {
 // Tabs the script uses behind the scenes. Month tabs (e.g. "December 26") are not included.
 function helperTabs_() {
   var ss = SpreadsheetApp.getActive();
-  return [TAB_CONFIG, TAB_STORES, TAB_GROUPS, TAB_RECURRING, TAB_QUEUE, 'Toggl Check']
+  return [TAB_CONFIG, TAB_STORES, TAB_GROUPS, TAB_SPLITS, TAB_RECURRING, TAB_QUEUE, 'Toggl Check', TAB_RATE_CHECK, TAB_RATE_HISTORY]
     .map(function (n) { return ss.getSheetByName(n); }).filter(function (sh) { return sh; });
 }
 
@@ -310,6 +311,7 @@ function buildMonth_(targetKey) {
   if (tidy.deleted) log.push('Accruals tab: ' + tidy.deleted + ' struck-through row(s) from earlier months deleted.');
   if (blockRows) log.push('Accruals tab: ' + blockRows + ' accrual line(s) listed at the top (struck = billed this month).');
   if (shootsSeeded) log.push(shootsSeeded + ' shoot installment(s) added to Accrual Queue.');
+  try { log.push(rateCheck_(cfg, targetKey, true).summary); } catch (e) { log.push('Rate check could not run: ' + e.message); }
   return { summary: log.join('\n\n') };
 }
 
@@ -1189,4 +1191,149 @@ function sectionForRow_(sh, row) {
     if (/^(tv|radio|digital\s*\/\s*art|other)$/i.test(b)) return normSection_(b);
   }
   return 'Other';
+}
+
+/* ------------------------- Rate check ------------------------- */
+
+var TAB_RATE_CHECK = 'Rate Check';
+var TAB_RATE_HISTORY = 'Rate History';
+
+function menuRateCheck() {
+  var latest = latestMonthTab_();
+  if (!latest) { SpreadsheetApp.getUi().alert('No month tab found.'); return; }
+  ensureConfigTabs_();
+  var r = rateCheck_(loadConfig_(), latest.key, false);
+  SpreadsheetApp.getActive().setActiveSheet(SpreadsheetApp.getActive().getSheetByName(TAB_RATE_CHECK));
+  SpreadsheetApp.getUi().alert('Rate check', r.summary, SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+/** Every priced line on a month tab: store, section, label, amount (column D), full cost (column E, AAG block). */
+function monthTabLines_(sheet) {
+  var vals = sheet.getDataRange().getValues(), out = [];
+  var store = null, section = '', lastJob = '';
+  for (var i = 0; i < vals.length; i++) {
+    var a = String(vals[i][0] || '').trim(), b = String(vals[i][1] || '').trim();
+    if (vals[i + 1] && /^client$/i.test(String(vals[i + 1][0]).trim()) && MONTH_NAMES.indexOf(a.split(/[\s(]/)[0]) >= 0) {
+      var name = String((vals[i + 2] || [])[0] || '').trim(), cm = /\(([A-Z]{2,6})\)\s*$/.exec(name);
+      store = cm ? cm[1] : (/anderson automotive group/i.test(name) ? 'AAG' : null);
+      section = ''; lastJob = ''; continue;
+    }
+    if (!store) continue;
+    if (/^(tv|radio|digital\s*\/\s*art)$/i.test(b)) { section = /digital/i.test(b) ? 'Digital/Art' : (/radio/i.test(b) ? 'Radio' : 'TV'); continue; }
+    if (!b || typeof vals[i][3] !== 'number') continue;
+    if (!/^(shipping|translation)/i.test(b)) lastJob = b;
+    out.push({ row: i + 1, store: store, section: section, label: b, amount: vals[i][3], full: typeof vals[i][4] === 'number' ? vals[i][4] : null, job: lastJob });
+  }
+  return out;
+}
+
+/**
+ * Compares the rates used this month with last month: the rates on RTB Config against the last
+ * build's (Rate History) and the rate card, and what each TV/Radio/shipping/translation line on
+ * both month tabs was actually billed at. Writes the Rate Check tab.
+ */
+function rateCheck_(cfg, targetKey, saveHistory) {
+  var ss = SpreadsheetApp.getActive();
+  var thisTab = ss.getSheetByName(tabNameFor(targetKey));
+  var prev = ss.getSheetByName(tabNameFor(addMonths(targetKey, -1))) ? { key: addMonths(targetKey, -1), sheet: ss.getSheetByName(tabNameFor(addMonths(targetKey, -1))) } : null;
+  if (!prev) { var lt = latestMonthTab_(tabNameFor(targetKey)); if (lt && lt.key < targetKey) prev = lt; }
+  var thisName = tabNameFor(targetKey), prevName = prev ? prev.sheet.getName() : '(none)';
+  var issues = 0;
+
+  // 1. Rates on RTB Config vs the last build and the rate card.
+  var hist = ss.getSheetByName(TAB_RATE_HISTORY);
+  if (!hist) { hist = ss.insertSheet(TAB_RATE_HISTORY, ss.getNumSheets()); hist.getRange(1, 1, 1, 3).setValues([['Month', 'Rate', 'Value']]); hist.getRange('A:A').setNumberFormat('@'); }
+  var hv = hist.getDataRange().getValues().slice(1), lastKey = '', lastRates = {};
+  hv.forEach(function (r) { var k = normKey_(r[0]); if (k && k < targetKey && k > lastKey) lastKey = k; });
+  hv.forEach(function (r) { if (normKey_(r[0]) === lastKey) lastRates[String(r[1])] = Number(r[2]); });
+  var card = {}, notes = {};
+  DEFAULT_RATES.forEach(function (r) { card[r[0]] = r[1]; notes[r[0]] = r[2]; });
+  var rateRows = [];
+  Object.keys(cfg.rates).forEach(function (k) {
+    var now = Number(cfg.rates[k]), was = lastRates[k], c = card[k];
+    var status = 'OK', why = '';
+    if (was != null && Math.abs(now - was) > 0.001) { status = 'Changed'; why = 'Was $' + was + ' on the ' + lastKey + ' build (' + pct_(now, was) + ')'; }
+    if (c != null && Math.abs(now - c) > 0.001) { status = status === 'OK' ? 'Not rate card' : status; why += (why ? '; ' : '') + 'Rate card is $' + c + ' (' + pct_(now, c) + ')'; }
+    if (status !== 'OK') issues++;
+    rateRows.push([k, notes[k] || '', c == null ? '' : c, was == null ? '' : was, now, status, why]);
+  });
+
+  // 2. What each line was billed at, last month and this month.
+  var cats = {}, lineRows = [];
+  var scan = function (sheet, tag) {
+    if (!sheet) return;
+    monthTabLines_(sheet).forEach(function (l) {
+      // A store's share of an AAG job is judged once, from the AAG block's full cost.
+      if (l.store !== 'AAG' && /^AAG\b/.test(/^(shipping|translation)/i.test(l.label) ? l.job : l.label)) return;
+      if (l.store === 'AAG' && l.full == null && /split|bill (across|evenly)|shares/i.test(l.label + ' ' + l.job)) return;
+      var c = rateLineCheck(l.label, l.section, l.amount, cfg.rates, l.full);
+      if (!c) return;
+      var cat = cats[c.category] = cats[c.category] || { rate: c.rate, prev: {}, now: {} };
+      var v = c.status === 'OK' ? c.rate : c.implied; // rounding (859.98) counts as the rate
+      cat[tag][v] = (cat[tag][v] || 0) + 1;
+      if (c.status !== 'OK') {
+        lineRows.push([tag === 'prev' ? prevName : thisName, l.store, l.label, l.full != null ? l.full : l.amount, c.implied, c.rate, c.status, c.detail]);
+        if (tag === 'now') issues++;
+      }
+    });
+  };
+  scan(prev && prev.sheet, 'prev');
+  scan(thisTab, 'now');
+  var fmt = function (m) { return Object.keys(m).sort(function (a, b) { return a - b; }).map(function (v) { return '$' + v + (m[v] > 1 ? ' ×' + m[v] : ''); }).join(', '); };
+  var catRows = Object.keys(cats).sort().map(function (k) {
+    var c = cats[k], vals = Object.keys(c.prev).concat(Object.keys(c.now)).map(Number);
+    var off = vals.filter(function (v) { return Math.abs(v - c.rate) > 0.5; });
+    return [k, c.rate, fmt(c.prev), fmt(c.now), off.length ? 'Look at lines below' : 'OK'];
+  });
+
+  // 3. Write the tab.
+  var sh = ss.getSheetByName(TAB_RATE_CHECK);
+  if (sh) sh.clear(); else sh = ss.insertSheet(TAB_RATE_CHECK, ss.getNumSheets());
+  var rows = [], marks = [];
+  var add = function (r, kind) { while (r.length < 8) r.push(''); rows.push(r); marks.push(kind || ''); };
+  add(['Rate check — ' + thisName + ' compared with ' + prevName, '', '', '', '', '', '', 'Run ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm')], 'title');
+  add([]);
+  add(['Rates on RTB Config'], 'section');
+  add(['Rate', 'What it is', 'Rate card (2026)', 'Last build (' + (lastKey || 'none yet') + ')', 'This build', 'Status', 'Why'], 'head');
+  rateRows.forEach(function (r) { add(r, r[5] === 'OK' ? '' : 'bad'); });
+  add([]);
+  add(['Billed rates by type (what the lines on each tab work out to)'], 'section');
+  add(['Type', 'Rate now', prevName, thisName, 'Status'], 'head');
+  catRows.forEach(function (r) { add(r, r[4] === 'OK' ? '' : 'warn'); });
+  add([]);
+  add(['Lines priced differently from the rate card'], 'section');
+  add(['Tab', 'Store', 'Line', 'Billed (full cost)', 'Works out to', 'Rate card', 'Status', 'Detail'], 'head');
+  if (!lineRows.length) add(['None — every TV, radio, shipping and translation line matches the rate card.']);
+  lineRows.forEach(function (r) { add(r, r[6] === 'Out of line' ? 'bad' : 'warn'); });
+  sh.getRange(1, 1, rows.length, 8).setValues(rows);
+  marks.forEach(function (m, i) {
+    var rg = sh.getRange(i + 1, 1, 1, 8);
+    if (m === 'title') rg.setFontWeight('bold').setFontSize(13);
+    if (m === 'section') rg.setFontWeight('bold').setBackground('#05668f').setFontColor('#ffffff');
+    if (m === 'head') rg.setFontWeight('bold').setBackground('#e8eef2');
+    if (m === 'bad') rg.setBackground('#f4cccc');
+    if (m === 'warn') rg.setBackground('#fff2cc');
+  });
+  sh.setFrozenRows(1);
+  sh.autoResizeColumns(1, 8);
+
+  if (saveHistory) {
+    var keep = hist.getDataRange().getValues().filter(function (r, i) { return i === 0 || normKey_(r[0]) !== targetKey; });
+    Object.keys(cfg.rates).forEach(function (k) { keep.push([targetKey, k, cfg.rates[k]]); });
+    hist.clear();
+    hist.getRange('A:A').setNumberFormat('@');
+    hist.getRange(1, 1, keep.length, 3).setValues(keep);
+  }
+  var prevLines = lineRows.filter(function (r) { return r[0] === prevName; }).length;
+  var summary = issues
+    ? 'Rate check: ' + issues + ' item(s) to look at on ' + thisName + ' — see the Rate Check tab.'
+    : 'Rate check: every rate on ' + thisName + ' matches the rate card and last month.';
+  if (prevLines) summary += ' (' + prevLines + ' line(s) on ' + prevName + ' were also priced off the rate card.)';
+  return { summary: summary, issues: issues };
+}
+
+function pct_(now, was) {
+  if (!was) return 'new';
+  var p = Math.round((now - was) / was * 1000) / 10;
+  return (p > 0 ? '+' : '') + p + '%';
 }
