@@ -1,0 +1,76 @@
+// Run: node production-master/test/pm-logic.test.js
+// Cases are taken from real Asana requests, scripts and Production Master rows (Dec 2026).
+const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
+const ctx = { module: { exports: {} } };
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'PmLogic.gs'), 'utf8'), ctx);
+const L = ctx.module.exports;
+let n = 0;
+function eq(a, b, msg) { assert.deepStrictEqual(JSON.parse(JSON.stringify(a)), b, msg); n++; }
+
+// ISCI on sheet rows
+eq(L.pmParseIsci('TRA 1001-10-27 - Total Toyota Sale  - WRAL'), { prefix: 'TRA', job: '1001', len: '10', yy: '27' });
+eq(L.pmParseIsci('WORLD 3004-30-26 - Q1/Q2 Branding  - Hispanic').prefix, 'WORLD');
+eq(L.pmParseIsci('Production Master | Video'), null);
+
+// Asana request names
+eq(L.pmJobsInTaskName('COUN 1012-1013 - Drive for Less Trade for More/Hybrid MPG TV').map(j => j.job), ['1012', '1013']);
+eq(L.pmJobsInTaskName('TCC 1030-30-27 - Service - General TV'), [{ prefix: 'TCC', job: '1030', yy: '27' }]);
+eq(L.pmJobsInTaskName('FHN 3823-3825 | Make A Deal Radio').map(j => j.job), ['3823', '3824', '3825']);
+eq(L.pmJobsInTaskName('TCH 1031-1033 - 2027 Snipe/Squeezeback - Jan TV').length, 3);
+eq(L.pmJobsInTaskName('Pre-Production:'), []);
+
+// Subtasks of COUN 1012-1013 (TV)
+const tvSubs = [
+  { name: 'Copywriting', completed: true, completed_at: '2026-12-11T15:00:00Z' },
+  { name: 'Script Approval', completed: false },
+  { name: 'Edit - COUN 1012-30-27 - Drive for Less Trade for More', completed: true, completed_at: '2026-12-16T03:30:00Z' },
+  { name: 'Edit - COUN 1013-30-27 - Hybrid MPG (Rev of COUN 2287)', completed: false }
+];
+eq(L.pmFindSubtask(tvSubs, /^copywriting\b/i).completed, true);
+eq(L.pmFindSubtask([{ name: 'Script approval ' }], /^script\s*approval\b/i).name, 'Script approval ');
+eq(L.pmCompletedAt('TV', tvSubs, L.pmParseIsci('COUN 1012-30-27 - x')), '2026-12-16T03:30:00Z');
+eq(L.pmCompletedAt('TV', tvSubs, L.pmParseIsci('COUN 1013-30-27 - x')), null);
+eq(L.pmCompletedAt('TV', [{ name: 'Edit', completed: true, completed_at: 'X' }], L.pmParseIsci('TCC 1030-30-27')), 'X');
+
+// Radio: Upload to FTP / Amplifi, first one checked off
+eq(L.pmCompletedAt('RADIO', [{ name: 'Upload to FTP', completed: true, completed_at: '2026-12-03T20:00:00Z' }], null), '2026-12-03T20:00:00Z');
+eq(L.pmCompletedAt('RADIO', [
+  { name: 'Upload to Amplifi', completed: true, completed_at: '2026-12-05T10:00:00Z' },
+  { name: 'Upload to FTP', completed: true, completed_at: '2026-12-04T10:00:00Z' }], null), '2026-12-04T10:00:00Z');
+eq(L.pmCompletedAt('RADIO', [{ name: 'Upload to FTP', completed: false }], null), null);
+
+// Talent from scripts
+eq(L.pmTalentFromLines(['CLIENT: FRED HAAS TOYOTA COUNTRY', '**TALENT: BEN AND RANDI**', 'MUSIC: TBD']), 'Ben & Randi'); // TV table cell
+eq(L.pmTalentFromLines(['SPOT#: RBF 3817-30-26', 'ANNCR: JOHN', 'MUSIC: TBD']), 'John');            // radio
+eq(L.pmTalentFromLines(['ANNCR: BEN AND RANDI']), 'Ben & Randi');
+eq(L.pmTalentFromLines(['TALENT: BEN AND RANDI  MUSIC: TBD']), 'Ben & Randi');                   // row read as one line
+eq(L.pmTalentFromLines(['ANNCR: TBD', 'RANDI: DRIVE FOR LESS…']), '');                          // dialogue isn't talent
+eq(L.pmTalentFromLines(['TALENT: N/A']), 'N/A');
+
+// Script doc choice: this spot's doc first, English before SSP_ copy, request doc last
+const docs = [
+  { id: 'req', name: 'WORLD 12.10.26 Q1 / Q2 Branding Radio 2027 revisions' },
+  { id: 'h', name: 'WORLD 3839-30-27 - Q1 Q2 Branding - Hispanic' },
+  { id: 'e', name: 'WORLD 3838-30-27 - Q1 Q2 Branding' },
+  { id: 'ssp', name: 'SSP_WORLD 3839-30-26 - Q1 Q2 Branding - Hispanic' }];
+eq(L.pmRankScriptDocs(docs, L.pmParseIsci('WORLD 3839-30-27')).map(d => d.id), ['h', 'ssp', 'req', 'e']);
+eq(L.pmRankScriptDocs(docs, L.pmParseIsci('WORLD 3838-30-27'))[0].id, 'e');
+
+// Matching a row to a request when job numbers repeat across years
+const cands = [
+  { gid: 'old', created_at: '2025-03-01', yy: null, projectYear: 2025 },
+  { gid: 'carried', created_at: '2026-11-02', yy: '26', projectYear: 2027 }];
+eq(L.pmPickTask(cands, L.pmParseIsci('TCH 2469-15-26')).gid, 'carried');
+eq(L.pmPickTask([{ gid: 'a', created_at: '2026-12-11', yy: null, projectYear: 2027 }], L.pmParseIsci('COUN 1012-30-27')).gid, 'a');
+eq(L.pmPickTask([{ gid: 'a', created_at: '2026-12-11', yy: null, projectYear: 2027 }], L.pmParseIsci('COUN 1012-30-25')), null);
+
+// Column layout of the real tabs (header row 3)
+const video = [['Production Master | Video'], ['', '', '', 'DATE', 'SCRIPT'],
+  ['Editor', 'ISCI + Title', '', 'COMPLETE', 'WRITTEN', 'APPROVED', 'SENT', 'TALENT', 'RECEIVED']];
+eq(L.pmFindColumns(video), { headerRow: 2, complete: 3, written: 4, approved: 5, talent: 7, isci: 1 });
+const audio = [['Production Master | AUDIO'], ['', '', 'DATE'],
+  ['#ERROR!', '', 'COMPLETE', 'WRITTEN', 'APPROVED', 'SENT', 'TALENT', 'PRODUCER'],
+  ['WORLD 3002-30-26 - Q1/Q2 Branding', 30, '', '●']];
+eq(L.pmFindColumns(audio), { headerRow: 2, complete: 2, written: 3, approved: 4, talent: 6, isci: 0 });
+
+console.log('ok - ' + n + ' checks passed');

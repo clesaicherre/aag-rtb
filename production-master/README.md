@@ -1,0 +1,61 @@
+# Production Master ← Asana sync
+
+Fills four columns on the **VIDEO** and **AUDIO** tabs of the *2026 MPG Production Master* and
+*2027 MPG Production Master* from the TV and Radio requests in Asana
+(*2026 - TV Projects*, *2027 - TV Projects*, *2026 - Radio Projects*, *2027 - Radio Projects*).
+
+| Column | Filled with | When |
+|---|---|---|
+| **COMPLETE** (TV) | the date the spot's **Edit - &lt;ISCI&gt;** subtask was checked off | per spot, so a 3-spot request fills each row as each edit is done |
+| **COMPLETE** (Radio) | the date **Upload to FTP** or **Upload to Amplifi** was checked off (whichever came first) | |
+| **WRITTEN** | ● | when the request's **Copywriting** subtask is checked off |
+| **APPROVED** | ● | when the request's **Script Approval** subtask is checked off |
+| **TALENT** | the talent from the spot's script, e.g. `Ben & Randi` | once Script Approval is checked off |
+
+**Talent** is read from the Google Doc scripts attached to the request. It uses the doc named with
+the spot's job number (e.g. `WORLD 3838-30-27 - Q1 Q2 Branding`), then the Spanish `SSP_` copy,
+then the request doc. TV scripts give it as `TALENT: BEN AND RANDI`; radio scripts as `ANNCR: JOHN`.
+`AND` becomes `&` and names are written in the same style as the sheet. `TBD` is skipped, and the
+spot is checked again on the next run.
+
+## Safe by design
+
+- **It only fills blank cells.** Anything already in a cell (`na`, `N/A`, a name, a date you typed)
+  is never changed. Each cell is checked again just before it's written.
+- **Columns A–B are never touched.** They come from IMPORTRANGE.
+- Rows are matched by the ISCI on the row (`COUN 1012-30-27`) to the Asana request covering that
+  job number (`COUN 1012-1013 - …`), so the row's position doesn't matter. When the same job number
+  exists in two years, the year in the ISCI picks the right request. That includes 2026 jobs
+  that live in the 2027 project, like `TCH 2469-15-26`.
+- Normal runs only look at open requests and ones finished in the last 30 days, so they stay fast.
+  **Full resync** looks at every request. It is for filling in older rows, and it carries on where
+  it stopped if it runs out of time.
+
+## One-time setup (about 5 minutes)
+
+1. Open the **2027 MPG Production Master** and go to **Extensions → Apps Script**.
+   The script updates *both* sheets from there; you don't need it in the 2026 one.
+2. Create two script files named `PmLogic` and `PmSync`, and paste in `PmLogic.gs` and `PmSync.gs`
+   from this folder. Save.
+   - If the project already has a function called `onOpen`, delete the one-line
+     `function onOpen() { pmAddMenu(); }` from `PmSync` and add `pmAddMenu();` inside the existing `onOpen`.
+3. Reload the spreadsheet. A **Production Sync** menu appears.
+4. **Production Sync → Set Asana token…** Paste an Asana personal access token
+   (Asana → My Settings → Apps → Developer apps). You can reuse the billing script's token.
+5. **Production Sync → Sync from Asana now.** Google asks for permission the first time
+   (Sheets, Docs, and outside connections for Asana). A note at the bottom right says how many cells it filled.
+6. **Production Sync → Turn on auto-sync (every 30 min)**. From then on it runs on its own,
+   even with the sheet closed.
+7. Optional: **Full resync** once, to fill in blanks on older rows (e.g. the 2026 AUDIO tab).
+
+## Settings
+
+At the top of `PmSync.gs`, in `PM`:
+- `PROJECTS`: Asana project ids. Add the 2028 projects and Production Master next December.
+- `RECENT_DAYS` (30): how far back a normal run looks at finished requests.
+- `TALENT_AFTER_APPROVAL` (true): set to false to fill talent as soon as a script is attached.
+
+## Tests
+
+`node production-master/test/pm-logic.test.js` checks the parsing against real request names,
+scripts and sheet rows.
