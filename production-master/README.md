@@ -79,6 +79,10 @@ At the top of `PmSync.gs`, in `PM`:
   A talent change in a script shows up on the sheet within this time.
 - `FETCH_BATCH` (25): how many Asana requests are read at once.
 
+Each VIDEO and AUDIO tab shows **Last Asana sync: 12/16/2026 10:24 AM** in row 1, above the last
+header column (M on VIDEO, L on AUDIO). It adds "(more on the next run)" if the run ran out of time, or
+the number of problems if any. The sync writes it only into an empty cell or over its own earlier stamp.
+
 A run that runs out of time (4½ minutes) picks up where it stopped on the next run. The Executions
 log shows how long each part of a run took.
 

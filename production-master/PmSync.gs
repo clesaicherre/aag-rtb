@@ -123,7 +123,7 @@ function pmSync(opts) {
   var index = pmBuildIndex_(opts.full);
 
   // 1. Every unfinished row on both sheets, grouped by the Asana request it belongs to.
-  var work = {}, order = [];
+  var work = {}, order = [], stamps = []; // stamps: tabs that get a 'Last sync' line
   PM.SHEETS.forEach(function (book, bookIdx) {
     var newest = bookIdx === PM.SHEETS.length - 1;
     var ss;
@@ -135,6 +135,7 @@ function pmSync(opts) {
       var values = sh.getRange(1, 1, sh.getLastRow(), Math.min(sh.getLastColumn(), 26)).getValues();
       var cols = pmFindColumns(values);
       if (!cols || cols.isci < 0) { res.errors.push(book.name + ' / ' + tabName + ': could not find the ISCI or COMPLETE column.'); return; }
+      stamps.push({ sheet: sh, tz: tz, col: pmLastHeaderCol_(values[cols.headerRow]) });
       var talentNotes = cols.talent >= 0 ? sh.getRange(1, cols.talent + 1, values.length, 1).getNotes() : [];
       for (var r = cols.headerRow + 1; r < values.length; r++) {
         var isci = pmParseIsci(values[r][cols.isci]);
@@ -195,6 +196,9 @@ function pmSync(opts) {
   if (!res.unfinished) props.deleteProperty(cursorKey);
   console.log('Timing (s): index+sheets ' + ((tRows - started) / 1000).toFixed(1) + ', Asana reads ' +
     ((tFetch - tRows) / 1000).toFixed(1) + ', filling ' + ((Date.now() - tFetch) / 1000).toFixed(1) + '; ' + order.length + ' request(s)');
+  stamps.forEach(function (st) {
+    try { pmStampTab_(st, res); } catch (e) { res.errors.push('Could not write the Last sync line on ' + st.sheet.getName() + ': ' + e.message); }
+  });
   try { pmWriteReport_(report, res); } catch (e) { res.errors.push('Could not write ' + PM.REPORT_TAB + ': ' + e.message); }
   return res;
 }
@@ -321,6 +325,29 @@ function pmSet_(x, col, value) {
   if (String(cell.getDisplayValue()).trim() !== '') return 0;
   cell.setValue(value);
   return 1;
+}
+
+// The rightmost column that has a header (M on VIDEO, L on AUDIO). 1-based.
+function pmLastHeaderCol_(header) {
+  for (var c = header.length - 1; c >= 0; c--) if (String(header[c] == null ? '' : header[c]).trim() !== '') return c + 1;
+  return header.length;
+}
+
+var PM_STAMP_PREFIX = 'Last Asana sync: ';
+
+// Writes 'Last Asana sync: 12/16/2026 10:24 AM' in row 1 above the last header column.
+// Only into an empty cell or one this sync wrote before, never over anything else.
+function pmStampTab_(st, res) {
+  var cell = st.sheet.getRange(1, st.col), cur = String(cell.getDisplayValue()).trim();
+  if (cur !== '' && cur.indexOf(PM_STAMP_PREFIX) !== 0) return;
+  var text = PM_STAMP_PREFIX + Utilities.formatDate(new Date(), st.tz, 'M/d/yyyy h:mm a');
+  if (res.unfinished) text += ' (more on the next run)';
+  else if (res.errors.length) text += ' (' + res.errors.length + ' problem(s); see Sync Report)';
+  cell.setValue(text);
+  if (cur === '') {
+    cell.setHorizontalAlignment('right').setVerticalAlignment('bottom').setFontSize(9)
+      .setFontColor('#6b6b6b').setFontStyle('italic').setWrap(false);
+  }
 }
 
 // TALENT: fills a blank cell, or updates one the sync filled earlier if the script changed.
