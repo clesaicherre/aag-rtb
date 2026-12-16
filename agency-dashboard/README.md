@@ -9,6 +9,10 @@ It starts with the three Fred Haas stores: **WORLD**, **COUN** and **FHN** (Niss
 
 ## What you see
 
+![Dashboard preview (test data)](preview.png)
+
+*Preview made from test data: real Fred Haas job names, made-up amounts.*
+
 **Dashboard** tab: one row per client, grouped (Fred Haas), with a group total and an agency total.
 
 | Column | Meaning |
