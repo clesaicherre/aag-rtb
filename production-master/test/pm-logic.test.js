@@ -94,6 +94,21 @@ eq(L.pmPlannedOn('TV', tchEdits, L.pmParseIsci('TCH 1032-05-27')), null); // don
 eq(L.pmPlannedOn('RADIO', [{ name: 'Upload to FTP', completed: false, due_on: '2027-01-04' }, { name: 'Upload to Amplifi', completed: false, due_on: '2027-01-02' }], null), '2027-01-02');
 eq(L.pmPlannedOn('TV', [{ name: 'Edit - TCH 1031-05-27', completed: false }], L.pmParseIsci('TCH 1031-05-27')), null); // no due date
 
+// 'Send Links - Preview' belongs to the spot whose heading is above it (real TCH 1031-1033 request)
+const tchAll = ['Pre-Production:', 'Copywriting', 'Script Approval',
+  'TCH 1031-05-27 - 2027 Squeezeback (Vis Rev of TCH 1776):', 'Edit - TCH 1031-05-27 - 2027 Squeezeback (Vis Rev of TCH 1776)',
+  'Spot Approval - TCH 1031-05-27 - 2027 Squeezeback (Vis Rev of TCH 1776)', 'Send Links - Preview', 'Spot Approval - Cliente', 'Send Links - Broadcast',
+  'TCH 1032-05-27 - 2026 Snipe (Vis Rev of TCH 1777):', 'Edit - TCH 1032-05-27 - 2026 Snipe (Vis Rev of TCH 1777)', 'Send Links - Preview',
+  'TCH 1033-05-27 - WCSC Snipe - 2026 (Vis Rev of TCH 1778):', 'Edit - TCH 1033-05-27 - WCSC Snipe - 2026 (Vis Rev of TCH 1778)', 'Send Links - Preview']
+  .map((name, i) => ({ gid: 'g' + i, name }));
+const PREV = /^send\s+links\s*-\s*preview\b/i;
+eq(L.pmSpotSubtask(tchAll, L.pmParseIsci('TCH 1031-05-27'), PREV), { sub: tchAll[6], exact: true });
+eq(L.pmSpotSubtask(tchAll, L.pmParseIsci('TCH 1032-05-27'), PREV).sub.gid, 'g11');
+eq(L.pmSpotSubtask(tchAll, L.pmParseIsci('TCH 1033-05-27'), PREV).sub.gid, 'g14');
+eq(L.pmSpotSubtask(tchAll, L.pmParseIsci('TCH 1034-05-27'), PREV), null); // not on this request
+const lst24 = [{ name: 'Edit - LST 1024-15-27 - Evergreen [AEA: do not assign to anyone]' }, { name: 'Send Links - Preview' }, { name: 'Send Links - Broadcast [Assign to Cory]' }];
+eq(L.pmSpotSubtask(lst24, L.pmParseIsci('LST 1024-15-27'), PREV).exact, true);
+
 // Talent written as in the scripts
 eq(L.pmTalentFromLines(['TALENT: N/A, NO AUDIO', 'TV REV/TAG:']), 'N/A, No Audio');
 eq(L.pmNormalizeTalent('JOHN/MARY'), 'John/Mary');
@@ -101,10 +116,12 @@ eq(L.pmNormalizeTalent('JOHN/MARY'), 'John/Mary');
 // Column layout of the real tabs (header row 3)
 const video = [['Production Master | Video'], ['', '', '', 'DATE', 'SCRIPT'],
   ['Editor', 'ISCI + Title', '', 'COMPLETE', 'WRITTEN', 'APPROVED', 'SENT', 'TALENT', 'RECEIVED']];
-eq(L.pmFindColumns(video), { headerRow: 2, complete: 3, written: 4, approved: 5, talent: 7, isci: 1 });
+eq(L.pmFindColumns(video), { headerRow: 2, complete: 3, written: 4, approved: 5, talent: 7, isci: 1, preview: -1 });
+video[2].push('Sent For\nApproval', 'Preview\nLinks', 'SHIPPED?');
+eq(L.pmFindColumns(video).preview, 10);
 const audio = [['Production Master | AUDIO'], ['', '', 'DATE'],
   ['#ERROR!', '', 'COMPLETE', 'WRITTEN', 'APPROVED', 'SENT', 'TALENT', 'PRODUCER'],
   ['WORLD 3002-30-26 - Q1/Q2 Branding', 30, '', '●']];
-eq(L.pmFindColumns(audio), { headerRow: 2, complete: 2, written: 3, approved: 4, talent: 6, isci: 0 });
+eq(L.pmFindColumns(audio), { headerRow: 2, complete: 2, written: 3, approved: 4, talent: 6, isci: 0, preview: -1 });
 
 console.log('ok - ' + n + ' checks passed');

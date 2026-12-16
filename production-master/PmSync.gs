@@ -98,6 +98,7 @@ function pmToast_(msg) {
 
 function pmSummary_(r) {
   var s = 'Updated ' + r.cells + ' cell(s) on ' + r.rows + ' row(s) from ' + r.tasks + ' Asana request(s).';
+  if (r.asana) s += ' Checked off ' + r.asana + ' "Send Links - Preview" subtask(s) in Asana.';
   if (r.unmatched) s += ' ' + r.unmatched + ' unfinished row(s) had no matching request.';
   s += ' See the ' + PM.REPORT_TAB + ' tab for rows still waiting and why.';
   if (r.errors.length) s += ' ' + r.errors.length + ' problem(s); see Executions log. First: ' + r.errors[0];
@@ -114,7 +115,7 @@ function pmSync(opts) {
   opts = opts || {};
   var started = Date.now();
   var props = PropertiesService.getScriptProperties();
-  var res = { cells: 0, rows: 0, tasks: 0, unmatched: 0, errors: [], unfinished: false };
+  var res = { cells: 0, rows: 0, tasks: 0, unmatched: 0, asana: 0, errors: [], unfinished: false };
   var report = []; // [sheet name, tab, row, ISCI, request, what's missing and why]
 
   var index = pmBuildIndex_(opts.full);
@@ -150,6 +151,8 @@ function pmSync(opts) {
             '. Check the request name starts with the job number, e.g. "' + pmKey(isci.prefix, isci.job) + ' - …".']);
           continue;
         }
+        // A finished request's rows only need a look if something on the sheet is still blank.
+        if (task.completed && !(need.complete || need.written || need.approved || need.talent || need.preview)) continue;
         if (!work[task.gid]) { work[task.gid] = { task: task, kind: kind, rows: [] }; order.push(task.gid); }
         work[task.gid].rows.push({ sheet: sh, tz: tz, row: r + 1, isci: isci, cols: cols, need: need,
           book: book.name, tab: tabName, label: String(values[r][cols.isci]).slice(0, 80) });
@@ -172,7 +175,7 @@ function pmSync(opts) {
     try {
       var changed = pmFillFromTask_(w);
       res.tasks++;
-      res.cells += changed.cells; res.rows += changed.rows;
+      res.cells += changed.cells; res.rows += changed.rows; res.asana += changed.asana;
       changed.waiting.forEach(function (x) { report.push(x); });
       changed.errors.forEach(function (e) { res.errors.push(e); });
     } catch (e) {
@@ -215,8 +218,10 @@ function pmNeeds_(row, cols, talentNote) {
   var isDate = Object.prototype.toString.call(cv) === '[object Date]';
   var n = { complete: blank(cols.complete) || isDate, completeHas: isDate ? cv : null,
     written: blank(cols.written), approved: blank(cols.approved), talent: blank(cols.talent) || ours,
-    talentHas: ours ? tv : null };
-  n.any = n.complete || n.written || n.approved || n.talent;
+    talentHas: ours ? tv : null, preview: blank(cols.preview),
+    // Preview Links checked off on the sheet: check off 'Send Links - Preview' in Asana too.
+    previewSet: cols.preview >= 0 && String(row[cols.preview] == null ? '' : row[cols.preview]).indexOf(PM_DOT) >= 0 };
+  n.any = n.complete || n.written || n.approved || n.talent || n.preview || n.previewSet;
   return n;
 }
 
@@ -225,7 +230,7 @@ function pmFillFromTask_(w) {
   var subs = pmAsanaGet_('/tasks/' + w.task.gid + '/subtasks', { opt_fields: 'name,completed,completed_at,due_on', limit: 100 }).data || [];
   var written = pmIsDone(pmFindSubtask(subs, /^copywriting\b/i));
   var approved = pmIsDone(pmFindSubtask(subs, /^script\s*approval\b/i));
-  var docs = null, docLines = {}, docErr = {}, out = { cells: 0, rows: 0, waiting: [], errors: [] };
+  var docs = null, docLines = {}, docErr = {}, out = { cells: 0, rows: 0, asana: 0, waiting: [], errors: [] };
   var subNames = subs.map(function (s) { return s.name; });
 
   w.rows.forEach(function (x) {
@@ -237,6 +242,21 @@ function pmFillFromTask_(w) {
       yearOk = pmYearMatches(docs.map(function (d) { return d.name; }), x.isci, false);
     }
     if (yearOk === false) return; // a different year's spot with the same job number
+    if (x.need.preview || x.need.previewSet) {
+      var prev = pmSpotSubtask(subs, x.isci, /^send\s+links\s*-\s*preview\b/i);
+      if (!prev) { if (x.need.preview) why.push('PREVIEW LINKS: no "Send Links - Preview" subtask under this spot on the request'); }
+      else if (x.need.preview && prev.sub.completed) n += pmSet_(x, x.cols.preview, PM_DOT);
+      else if (x.need.preview) why.push('PREVIEW LINKS: "Send Links - Preview" not checked off');
+      else if (x.need.previewSet && !prev.sub.completed && (prev.exact || trusted)) {
+        // Re-check the sheet just before writing to Asana.
+        if (String(x.sheet.getRange(x.row, x.cols.preview + 1).getDisplayValue()).indexOf(PM_DOT) >= 0) {
+          try {
+            pmAsanaPut_('/tasks/' + prev.sub.gid, { data: { completed: true } });
+            prev.sub.completed = true; out.asana++;
+          } catch (e) { out.errors.push(w.task.name + ': could not check off "Send Links - Preview" for ' + x.label + ': ' + e.message); }
+        }
+      }
+    }
     if (x.need.written) {
       if (written) n += pmSet_(x, x.cols.written, PM_DOT); else why.push('WRITTEN: Copywriting not checked off');
     }
@@ -320,6 +340,20 @@ function pmToken_() {
   return String(t).trim();
 }
 
+function pmAsanaPut_(path, body) {
+  for (var attempt = 0; attempt < 5; attempt++) {
+    var res = UrlFetchApp.fetch(PM.ASANA_BASE + path, {
+      method: 'put', contentType: 'application/json', payload: JSON.stringify(body),
+      headers: { Authorization: 'Bearer ' + pmToken_() }, muteHttpExceptions: true
+    });
+    var code = res.getResponseCode();
+    if (code === 429 || code >= 500) { Utilities.sleep(3000 * (attempt + 1)); continue; }
+    if (code >= 300) throw new Error('Asana ' + code + ' on ' + path + ': ' + res.getContentText().slice(0, 200));
+    return JSON.parse(res.getContentText());
+  }
+  throw new Error('Asana kept refusing ' + path + ' (rate limit). Try again in a few minutes.');
+}
+
 function pmAsanaGet_(path, params) {
   var qs = params ? '?' + Object.keys(params).filter(function (k) { return params[k] != null; })
     .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); }).join('&') : '';
@@ -352,7 +386,7 @@ function pmBuildIndex_(full) {
         (r.data || []).forEach(function (t) {
           pmJobsInTaskName(t.name).forEach(function (j) {
             var k = pmKey(j.prefix, j.job);
-            (index[kind][k] = index[kind][k] || []).push({ gid: t.gid, name: t.name, created_at: t.created_at, yy: j.yy, projectYear: Number(year) });
+            (index[kind][k] = index[kind][k] || []).push({ gid: t.gid, name: t.name, created_at: t.created_at, yy: j.yy, projectYear: Number(year), completed: !!t.completed });
           });
         });
         offset = r.next_page && r.next_page.offset;

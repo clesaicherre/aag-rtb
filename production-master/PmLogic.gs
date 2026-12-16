@@ -83,6 +83,24 @@ function pmPlannedOn(kind, subtasks, isci) {
   return dues.length ? dues[0] : null;
 }
 
+/**
+ * A per-spot subtask whose name doesn't say which spot it is for ('Send Links - Preview').
+ * Requests list each spot's subtasks under that spot's heading ('TCH 1032-05-27 - …:', then
+ * 'Edit - TCH 1032-05-27 …'), so it belongs to the last spot named above it.
+ * Returns {sub, exact} (exact = found under this spot's heading), or null.
+ */
+function pmSpotSubtask(subtasks, isci, re) {
+  var key = isci ? pmKey(isci.prefix, isci.job) : null, cur = null, all = [];
+  (subtasks || []).forEach(function (s) {
+    var nm = String(s.name || '').trim();
+    var p = pmParseIsci(nm.toUpperCase());
+    if (p) cur = pmKey(p.prefix, p.job);
+    if (re.test(nm)) all.push({ sub: s, key: cur });
+  });
+  for (var i = 0; i < all.length; i++) if (key && all[i].key === key) return { sub: all[i].sub, exact: true };
+  return all.length === 1 ? { sub: all[0].sub, exact: false } : null;
+}
+
 /** Why COMPLETE can't be filled yet, in words for the Sync Report tab. */
 function pmCompleteWhy(kind, subtasks, isci) {
   subtasks = subtasks || [];
@@ -207,7 +225,8 @@ function pmFindColumns(values) {
     var complete = row.indexOf('COMPLETE');
     if (complete < 0) continue;
     var cols = { headerRow: r, complete: complete, written: row.indexOf('WRITTEN'),
-      approved: row.indexOf('APPROVED'), talent: row.indexOf('TALENT'), isci: -1 };
+      approved: row.indexOf('APPROVED'), talent: row.indexOf('TALENT'), isci: -1, preview: -1 };
+    for (var pc = 0; pc < row.length; pc++) if (/^PREVIEW\s*LINKS?$/.test(row[pc])) { cols.preview = pc; break; }
     for (var c = 0; c < row.length; c++) if (/ISCI/.test(row[c])) { cols.isci = c; break; }
     if (cols.isci < 0) { // header cell can be an IMPORTRANGE error; use the column that holds ISCIs
       var best = -1, bestHits = 0;
@@ -226,5 +245,5 @@ function pmFindColumns(values) {
 if (typeof module !== 'undefined') module.exports = {
   pmParseIsci: pmParseIsci, pmJobsInTaskName: pmJobsInTaskName, pmCompletedAt: pmCompletedAt, pmPlannedOn: pmPlannedOn,
   pmTalentFromLines: pmTalentFromLines, pmCompleteWhy: pmCompleteWhy, pmNormalizeTalent: pmNormalizeTalent, pmRankScriptDocs: pmRankScriptDocs,
-  pmPickTask: pmPickTask, pmYearMatches: pmYearMatches, pmTaskTrusted: pmTaskTrusted, pmFindColumns: pmFindColumns, pmFindSubtask: pmFindSubtask, PM_DOT: PM_DOT
+  pmPickTask: pmPickTask, pmSpotSubtask: pmSpotSubtask, pmYearMatches: pmYearMatches, pmTaskTrusted: pmTaskTrusted, pmFindColumns: pmFindColumns, pmFindSubtask: pmFindSubtask, PM_DOT: PM_DOT
 };

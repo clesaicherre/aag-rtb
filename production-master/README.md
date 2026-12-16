@@ -11,6 +11,12 @@ Fills four columns on the **VIDEO** and **AUDIO** tabs of the *2026 MPG Producti
 | **WRITTEN** | ● | when the request's **Copywriting** subtask is checked off |
 | **APPROVED** | ● | when the request's **Script Approval** subtask is checked off |
 | **TALENT** | the talent from the spot's script, e.g. `Ben & Randi` | as soon as the script is attached; kept up to date until Script Approval is checked off |
+| **Preview Links** (TV) | ● | when the spot's **Send Links - Preview** subtask is checked off |
+
+**Preview Links works both ways.** Put ● in Preview Links on the sheet and the next sync checks off
+that spot's *Send Links - Preview* subtask in Asana. Each spot has its own subtask, under the spot's
+heading on the request (`TCH 1032-05-27 - …:`), so only that spot's subtask is checked off. Unchecking
+is never copied either way: clearing the cell or unchecking the subtask has to be done in both places.
 
 **Talent** is read from the Google Doc scripts attached to the request. It uses the doc named with
 the spot's job number (e.g. `WORLD 3838-30-27 - Q1 Q2 Branding`), then the Spanish `SSP_` copy,
