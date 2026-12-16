@@ -136,7 +136,7 @@ function buildMonth_(targetKey) {
     if (q.status !== 'Open' || !q.month || q.month > targetKey) return;
     var store = cfg.aliases[q.store] || q.store;
     if (!cfg.storeByCode[store]) { log.push('Accrual for unknown store "' + q.store + '" skipped: ' + q.item); return; }
-    var l = { store: store, shared: /^AAG\b/i.test(q.item) && !isShootLine(q.item), section: isShootLine(q.item) ? 'Other' : normSection_(q.section), unit: 'Q:' + (q.job || q.item), label: q.item,
+    var l = { store: store, shared: /^AAG\b/i.test(q.item) && !isShootLine(q.item), section: isShootLine(q.item) ? 'Other' : normSection_(q.section), unit: 'Q:' + (q.job || q.item), jobRef: q.job, label: q.item,
       amount: q.amount, deferrable: false, source: 'Accrual', note: q.month < targetKey ? 'Accrued from ' + q.month : 'Accrual' };
     if (store === 'AAG') aagLines.push(l); else lines.push(l);
     billedRows.push(q.row);
@@ -213,6 +213,10 @@ function buildMonth_(targetKey) {
         if (formType) note += ' (form: ' + formType + ')';
         items.push({ label: sp.label, amount: pr.amount, flag: pr.flag, note: note });
       });
+      // Translation: Hispanic spots are charged per script. Vertical versions share their spot's script.
+      var trans = translationScripts(t.name, spots);
+      if (trans) items.push({ label: 'Translations x' + trans, amount: trans * cfg.rates.RATE_TRANSLATION,
+        note: trans + ' x $' + cfg.rates.RATE_TRANSLATION + ' (Hispanic script translation)' });
       // Shipping: DISTRIBUTION on the request form (TV/AMPLIFI/DROPBOX for TV, RADIO UPLOAD for Radio),
       // else the Asana "Deliveries" field, else highlighted for a manual count.
       var shipRate = kind === 'TV' ? cfg.rates.RATE_TV_SHIP : cfg.rates.RATE_RADIO_SHIP;
@@ -221,7 +225,7 @@ function buildMonth_(targetKey) {
       var deliveries = customValue_(t, new RegExp('^' + String(cfg.settings.DELIVERIES_FIELD_NAME || 'Deliveries'), 'i'));
       var distKey = req && req.docId ? req.docId + ':' + kind : null;
       if (distKey && distUsed[distKey]) {
-        items.push({ label: 'Shipping', amount: 0, note: 'Distribution on this request form already billed with ' + distUsed[distKey] });
+        // Same request form as an earlier task: its spots are listed with that task, under one shipping line.
       } else if (typeof formQty === 'number') {
         if (distKey) distUsed[distKey] = t.name;
         items.push({ label: 'Shipping', amount: formQty * shipRate, note: formQty + ' x $' + shipRate + ' (' + distName + ' on request form)' });
@@ -231,7 +235,7 @@ function buildMonth_(targetKey) {
         var why = !req ? 'No request form attached' : req.error ? req.error : distName + ' is blank on the request form';
         items.push({ label: 'Shipping', amount: null, flag: why + ' — enter # of deliveries x $' + shipRate });
       }
-      addJob_(cfg, lines, aagLines, payer, kind, 'T:' + t.gid, items, payer.flag);
+      addJob_(cfg, lines, aagLines, payer, kind, distKey ? 'D:' + distKey : 'T:' + t.gid, items, payer.flag);
     });
   });
 
@@ -239,6 +243,12 @@ function buildMonth_(targetKey) {
   progress_('Step 3 of 6: reading Art projects and request forms…');
   var art = buildArt_(cfg, ws, projects, targetKey, keep, log);
   art.forEach(function (j) { addJob_(cfg, lines, aagLines, j.payer, 'Digital/Art', 'A:' + j.key, j.items, j.payer.flag); });
+
+  // 4b. Spots carried in from earlier months: list each request's spots together under one header
+  progress_('Step 3 of 6: pairing carried-over spots by request…');
+  var paired = groupCarriedByRequest_(lines, projects, cfg);
+  if (paired.changed) log.push(paired.changed + ' carried-over TV/Radio line(s) paired with the other spots on their request.');
+  if (paired.translations) log.push(paired.translations + ' translation charge(s) added to carried-over Hispanic requests that had none.');
 
   // 5. Fit each store under budget
   progress_('Step 4 of 6: fitting each store under its budget…');
@@ -283,6 +293,82 @@ function buildMonth_(targetKey) {
   if (blockRows) log.push('Accruals tab: ' + blockRows + ' accrual line(s) listed at the top (struck = billed this month).');
   if (shootsSeeded) log.push(shootsSeeded + ' shoot installment(s) added to Accrual Queue.');
   return { summary: log.join('\n\n') };
+}
+
+/**
+ * Carried-over TV/Radio lines (Accrual Queue, old Accruals tab) arrive one per spot. Spots from one
+ * request share an Asana task named with their range (TCC 2501-2504 - GO - MYEE TV), so they are given
+ * one unit and print under one header with their shipping and translation lines. Where Asana has no
+ * range task, consecutive job numbers with the same installment count are treated as one request.
+ */
+function groupCarriedByRequest_(lines, projects, cfg) {
+  var carried = lines.filter(function (l) { return (l.section === 'TV' || l.section === 'Radio') && /^[QO]:/.test(String(l.unit)); });
+  if (!carried.length) return { changed: 0, translations: 0 };
+  var index = asanaRequestIndex_(projects.TV.concat(projects.RADIO));
+  var isExtra = function (l) { return /^(shipping|translation)/i.test(String(l.label).trim()); };
+  var jobOf = function (s) { var m = /\b([A-Z]{2,6})\s+(\d{4})\b/.exec(String(s || '')); return m ? { prefix: m[1], n: Number(m[2]) } : null; };
+  var jobUnit = {}, last = {}, changed = 0;
+  carried.forEach(function (l) {
+    var slot = l.store + '|' + l.section;
+    if (isExtra(l)) {
+      var ref = jobOf(l.jobRef);
+      var u = (ref && jobUnit[l.store + '|' + ref.n]) || (last[slot] && last[slot].unit);
+      if (u && u !== l.unit) { l.unit = u; changed++; }
+      if (last[slot]) last[slot].closed = true; // a shipping line ends its request
+      return;
+    }
+    var j = jobOf(l.label), inst = parseInstallment(l.label), of = inst ? inst.of : 0;
+    if (!j) { last[slot] = { unit: l.unit }; return; }
+    var key = index[j.prefix + ' ' + j.n], unit;
+    var prev = last[slot];
+    if (key) unit = 'REQ:' + l.store + ':' + key;
+    else if (prev && prev.n === j.n - 1 && prev.of === of && !prev.closed) unit = prev.unit;
+    else unit = l.unit;
+    if (unit !== l.unit) { l.unit = unit; changed++; }
+    jobUnit[l.store + '|' + j.n] = unit;
+    last[slot] = { unit: unit, n: j.n, of: of };
+  });
+
+  // A whole (not installment) carried Hispanic request with no translation line gets one, per script.
+  var byUnit = {}, order = [];
+  carried.forEach(function (l) { if (!byUnit[l.unit]) { byUnit[l.unit] = []; order.push(l.unit); } byUnit[l.unit].push(l); });
+  var added = 0;
+  order.forEach(function (u) {
+    var ls = byUnit[u];
+    if (ls.some(function (l) { return /^translation/i.test(String(l.label).trim()) || parseInstallment(l.label); })) return;
+    var spots = ls.filter(function (l) { return !isExtra(l); });
+    var n = translationScripts('', spots);
+    if (!n) return;
+    var lastSpot = spots[spots.length - 1];
+    lines.splice(lines.indexOf(lastSpot) + 1, 0, { store: lastSpot.store, section: lastSpot.section, unit: u, label: 'Translations x' + n,
+      amount: n * cfg.rates.RATE_TRANSLATION, deferrable: false, source: 'Accrual', shared: lastSpot.shared,
+      note: n + ' x $' + cfg.rates.RATE_TRANSLATION + ' (Hispanic script translation — added, none was carried)' });
+    added++;
+  });
+  return { changed: changed, translations: added };
+}
+
+/** prefix + job number -> its request's range, from Asana TV/Radio task names like 'TCC 2616-2619 - ...'. */
+function asanaRequestIndex_(projectGids) {
+  var index = {};
+  projectGids.forEach(function (gid) {
+    var offset = null;
+    for (var page = 0; page < 40; page++) {
+      var r = asanaGet_('/projects/' + gid + '/tasks', { opt_fields: 'name', limit: 100, offset: offset });
+      (r.data || []).forEach(function (t) {
+        var m = /^([A-Z]{2,6}(?:\/[A-Z]{2,6})*)\s+(\d{4})-(\d{4})\b/.exec(String(t.name || '').trim());
+        if (!m) return;
+        var lo = Number(m[2]), hi = Number(m[3]);
+        if (!(hi > lo && hi - lo <= 30)) return;
+        m[1].split('/').forEach(function (p) {
+          for (var n = lo; n <= hi; n++) index[p + ' ' + n] = p + ' ' + lo + '-' + hi;
+        });
+      });
+      offset = r.next_page && r.next_page.offset;
+      if (!offset) break;
+    }
+  });
+  return index;
 }
 
 /** Adds a job's lines to the right store(s), splitting shared AAG jobs into equal shares. */
@@ -554,7 +640,7 @@ function carryOldAccruals_(cfg, targetKey, lines, aagLines) {
     }
     var item = { label: label, amount: amt, note: 'From old Accruals tab' + (vals[r][3] ? ' (' + vals[r][3] + ')' : '') };
     if (payer.kind === 'store') {
-      lines.push({ store: payer.shares[0], section: sec, unit: 'O:' + key, label: label, amount: amt,
+      lines.push({ store: payer.shares[0], section: sec, unit: 'O:' + key, jobRef: isShip && lastJob ? lastJob.label : label, label: label, amount: amt,
         deferrable: false, note: item.note, source: 'Accrual', shared: prefix === 'AAG' });
     } else if (payer.kind === 'aag') {
       aagLines.push({ store: 'AAG', section: sec, unit: 'O:' + key, label: label, amount: amt, billToAag: !payer.flag,

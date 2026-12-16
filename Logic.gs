@@ -109,6 +109,17 @@ function priceTvSpot(label, len, rates, formType) {
   }
   return { amount: rates[key], kind: kind };
 }
+/**
+ * Number of Spanish scripts to translate on a TV/Radio job: spots whose name says Hispanic/Spanish
+ * (or every spot, when only the job name says so), not counting vertical versions of a spot.
+ */
+function translationScripts(jobName, spots) {
+  var hisp = /\b(hisp|hispanic|spanish|espa[nñ]ol)\b/i;
+  var marked = spots.filter(function (s) { return hisp.test(s.label); });
+  var list = marked.length ? marked : (hisp.test(jobName) ? spots : []);
+  return list.filter(function (s) { return !/\bvertical\b/i.test(s.label); }).length;
+}
+
 function priceRadioSpot(label, len, rates) {
   var t = String(label).toLowerCase();
   if (/on hold|auto ?attendant|voicemail/.test(t)) {
@@ -375,6 +386,6 @@ if (typeof module !== 'undefined') {
     priceTvSpot: priceTvSpot, priceRadioSpot: priceRadioSpot, resolvePayer: resolvePayer, isShootLine: isShootLine,
     shareCounts: shareCounts, roundHours: roundHours, wbDiscountHours: wbDiscountHours,
     jobKeysInText: jobKeysInText, parseInstallment: parseInstallment, withInstallment: withInstallment,
-    fitBudget: fitBudget, tvKindFromText: tvKindFromText, parseRequestCells: parseRequestCells
+    fitBudget: fitBudget, tvKindFromText: tvKindFromText, translationScripts: translationScripts, parseRequestCells: parseRequestCells
   };
 }

@@ -36,6 +36,7 @@ var DEFAULT_RATES = [
   ['RATE_ANIMATED', 50, 'HTML5 animated banner, each (Animate/WBV box)'],
   ['RATE_TV_SHIP', 85, 'Distrib TV/Cable, per delivery'],
   ['RATE_RADIO_SHIP', 20, 'Distrib Radio, per delivery'],
+  ['RATE_TRANSLATION', 130, 'Spanish translation, per script (Hispanic TV/Radio spots; vertical versions not counted)'],
   ['TV_NEW_30', 1490, ''], ['TV_NEW_15', 860, ''], ['TV_NEW_10', 740, ''], ['TV_NEW_5', 455, ''],
   ['TV_DONUT_30', 985, ''], ['TV_DONUT_15', 735, ''],
   ['TV_REV_30', 735, ''], ['TV_REV_15', 615, ''], ['TV_REV_10', 510, ''], ['TV_REV_5', 325, ''],
@@ -116,6 +117,7 @@ function loadConfig_() {
     else cfg.settings[k] = r[1];
   });
   cfg.rates.TV_VERTICAL = cfg.rates.TV_VERTICAL || 500;
+  if (!(cfg.rates.RATE_TRANSLATION >= 0)) cfg.rates.RATE_TRANSLATION = 130; // row added in a later version
 
   ss.getSheetByName(TAB_STORES).getDataRange().getValues().slice(1).forEach(function (r) {
     if (!r[0]) return;

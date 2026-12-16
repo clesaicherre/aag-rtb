@@ -18,6 +18,9 @@ front of the workbook. The tab uses the same layout as the tabs you build by han
    - Prices come from the 2026 rate card. TV: New, Donut (if "Donut" is in the name), Rev
      ("Revised" or "Charge as Revision"), Vertical $500. Radio: :60 $295, :30 $290, :15/:10/:05 $235.
    - **Shipping = deliveries × $85 (TV) or $20 (radio).** See "Deliveries" below.
+   - **Translation = $130 per script** on Hispanic/Spanish spots (vertical versions aren't counted).
+   - **Spots on one request are listed together** under one header with one shipping line. Carried-over
+     spots are paired using the Asana task's job range (e.g. TCC 2501-2504).
 4. **Art from Toggl.** It totals hours logged from the 24th of last month to the 23rd of this
    month (the same window as your Rules tab), rounds to the nearest quarter hour, and bills at $80/hr.
    It matches time to a job by the job number in the Toggl description or project name
