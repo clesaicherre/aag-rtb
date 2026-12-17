@@ -476,7 +476,8 @@ function menuTogglCheck() {
 
 // Art: hours and deployments come from each Asana Art task's request form (Google Doc):
 //   (DESIGN + DEVELOPMENT [+ CONQUEST + FLASH/DEV]) x hourly rate,
-//   EB Conquest + EB CRM boxes = deployments (first one each month per store is free),
+//   EB Conquest + EB CRM boxes = deployments (one free per client each month, on its first EB project only),
+//   WB projects: .25 hr off (2 hrs or less) or .50 hr off (over 2 hrs), first WB project per client each month,
 //   Animate/WBV box = animated banners at RATE_ANIMATED each.
 // Toggl is only used when a task has no form or the form has no hours.
 function buildArt_(cfg, ws, projects, targetKey, keep, log) {
@@ -506,7 +507,7 @@ function buildArt_(cfg, ws, projects, targetKey, keep, log) {
   var rate = cfg.rates.RATE_ART_HOUR || 80;
   var deployRate = cfg.rates.RATE_EB_DEPLOY || 175;
   var animRate = cfg.rates.RATE_ANIMATED || 50;
-  var wbDone = {}, freeUsed = {}, out = [], forms = 0, noForm = 0;
+  var wbDone = {}, freeUsed = {}, out = [], priced = [], forms = 0, noForm = 0;
 
   jobs.forEach(function (j, ji) {
     progress_('Step 3 of 6: Art ' + (ji + 1) + ' of ' + jobs.length + ' — ' + j.name);
@@ -514,7 +515,10 @@ function buildArt_(cfg, ws, projects, targetKey, keep, log) {
     var req = null;
     try { req = readRequestDoc_(j.gid); } catch (e) { req = { error: e.message }; }
     var payer = resolvePayer(j.prefix, j.name, cfg, req && req.billingNote);
-    var storeKey = payer.kind === 'store' ? payer.shares[0] : 'AAG';
+    // One WM discount and one free EB deployment per client each month. The client is the job's
+    // prefix (BGMC, CHEV and CGR are separate clients even though they bill on one block); an AAG
+    // job paid by one store counts as that store's.
+    var storeKey = payer.kind === 'store' ? (j.prefix === 'AAG' ? payer.shares[0] : j.prefix) : 'AAG';
 
     var hours, source, flag = null, deploys = 0, anim = 0, notes = [];
     if (req && !req.error && req.found) {
@@ -543,26 +547,47 @@ function buildArt_(cfg, ws, projects, targetKey, keep, log) {
     }
     notes.push(source);
 
-    var label = j.name;
-    if (j.artType === 'WB' && hours > 0 && /^y/i.test(String(cfg.settings.APPLY_WB_DISCOUNT)) && payer.kind === 'store' && !wbDone[storeKey]) {
-      var off = wbDiscountHours(hours);
-      hours = Math.max(0, hours - off);
-      label += ' (' + off.toFixed(2).replace(/^0/, '') + ' WM Discount)';
-      notes.push('less ' + off + ' hr complimentary banner credit');
-      wbDone[storeKey] = true;
+    priced.push({ j: j, payer: payer, storeKey: storeKey, hours: hours, deploys: deploys, anim: anim, notes: notes, flag: flag });
+  });
+
+  // One WM discount per client: its first WB project with hours (or, if none has hours yet, its
+  // first WB project, with a note to take it off when pricing). One free deployment per client:
+  // its first EB project with deployments.
+  var wbOn = /^y/i.test(String(cfg.settings.APPLY_WB_DISCOUNT));
+  priced.forEach(function (x) {
+    if (!wbOn || x.j.artType !== 'WB' || x.payer.kind !== 'store') return;
+    var cur = wbDone[x.storeKey];
+    if (!cur || (!(cur.hours > 0) && x.hours > 0)) wbDone[x.storeKey] = x;
+  });
+  priced.forEach(function (x) {
+    if (x.j.artType === 'EB' && x.payer.kind === 'store' && x.deploys > 0 && !freeUsed[x.storeKey]) freeUsed[x.storeKey] = x;
+  });
+
+  priced.forEach(function (x) {
+    var j = x.j, hours = x.hours, notes = x.notes, flag = x.flag, label = j.name;
+    if (wbDone[x.storeKey] === x) {
+      if (hours > 0) {
+        var off = wbDiscountHours(hours);
+        hours = Math.max(0, hours - off);
+        label += ' (' + off.toFixed(2).replace(/^0/, '') + ' WM Discount)';
+        notes.push('less ' + off + ' hr complimentary banner credit');
+      } else {
+        label += ' (WM Discount)';
+        notes.push("this client's WM discount: take .25 hr off (2 hrs or less) or .50 hr (over 2 hrs) when pricing");
+      }
     }
     var amount = hours * rate;
-    if (deploys) {
-      var free = (payer.kind === 'store' && !freeUsed[storeKey]) ? 1 : 0;
-      if (free) { freeUsed[storeKey] = true; label += ' - 1 Free EB Deployment'; }
-      var charged = deploys - free;
+    if (x.deploys) {
+      var free = freeUsed[x.storeKey] === x ? 1 : 0;
+      if (free) label += ' - 1 Free EB Deployment';
+      var charged = x.deploys - free;
       amount += charged * deployRate;
-      notes.push(deploys + ' deployment' + (deploys > 1 ? 's' : '') + (free ? ' (1 free)' : '') + (charged ? ' = ' + charged + ' x $' + deployRate : ''));
+      notes.push(x.deploys + ' deployment' + (x.deploys > 1 ? 's' : '') + (free ? ' (1 free)' : '') + (charged ? ' = ' + charged + ' x $' + deployRate : ''));
     }
     notes.unshift(hours + ' hrs x $' + rate);
     var items = [{ label: label, amount: (amount || flag) ? round2(amount) : 0, note: notes.join('; '), flag: flag }];
-    if (anim) items.push({ label: j.name + ' - ' + anim + 'x Animated Banners', amount: round2(anim * animRate), note: anim + ' x $' + animRate });
-    out.push({ key: j.prefix + '-' + j.job, payer: payer, items: items });
+    if (x.anim) items.push({ label: j.name + ' - ' + x.anim + 'x Animated Banners', amount: round2(x.anim * animRate), note: x.anim + ' x $' + animRate });
+    out.push({ key: j.prefix + '-' + j.job, payer: x.payer, items: items });
   });
 
   log.push('Art: ' + forms + ' job(s) priced from request forms' + (noForm ? ', ' + noForm + ' without a form (highlighted).' : '.'));

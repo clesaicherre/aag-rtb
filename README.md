@@ -31,8 +31,12 @@ front of the workbook. The tab uses the same layout as the tabs you build by han
    (e.g. `TRA 7567`).
    - On each store's first WB job of the month it takes off .25 hr (2 hrs or less) or .50 hr
      (complimentary banners).
-   - It labels each store's first EB as "1 Free EB Deployment". A second EB gets a $175
-     deployment line, highlighted for you to confirm.
+   - Each client (job prefix: BGMC, CHEV and CGR count separately) gets one free deployment a
+     month, on its first EB project with deployments, labelled "1 Free EB Deployment". Deployments
+     on any other project (WB, ART, a second EB) are $175 each.
+   - Each client gets one WM discount a month, on its first WB project with hours: .25 hr off at
+     2 hrs or less, .50 hr off over 2 hrs. If none of its WB projects has hours yet, the first one
+     is marked "(WM Discount)" with a note to take it off when pricing.
    - Art tasks set to this Billing Month that have no Toggl time are listed at $0 and highlighted.
 5. **Shared AAG jobs are split across stores.** The **RTB Splits** tab comes first: list a job
    (`AAG 7612`) and the stores that pay (`CADI`, or `KRA, KGR, KGV`, a group name, `ALL` or `AAG`).
