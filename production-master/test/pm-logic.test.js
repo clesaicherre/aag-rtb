@@ -147,4 +147,20 @@ eq(L.pmFindColumns(audio), { headerRow: 2, complete: 2, written: 3, approved: 4,
 audio[2].push('RECEIVED', 'SHIPPED?', 'NOTES');
 eq(L.pmFindColumns(audio).shipped, 9);
 
+// Two-way columns: whichever side moved since they last agreed wins; with no memory a check wins.
+const T = L.pmTwoWay, R = (on, last) => ({ on, last });
+eq(T([R(true, null)], false), 'asanaOn');      // first sight: ● on sheet, step open -> check off in Asana
+eq(T([R(false, null)], true), 'sheetOn');      // first sight: step done -> ● on sheet
+eq(T([R(true, null)], true), 'same');
+eq(T([R(false, true)], true), 'asanaOff');     // ● cleared on the sheet -> uncheck in Asana
+eq(T([R(true, true)], false), 'sheetOff');     // unchecked in Asana -> clear ●
+eq(T([R(false, false)], true), 'sheetOn');     // checked in Asana -> ●
+eq(T([R(true, false)], false), 'asanaOn');     // ● typed -> check off
+eq(T([R(false, null)], false), 'same');
+eq(T([R(true, null), R(false, null)], false), 'wait');   // request-level: only some spots marked
+eq(T([R(true, null), R(true, false)], false), 'asanaOn'); // every spot marked
+eq(T([R(true, true), R(false, true)], true), 'asanaOff'); // one spot cleared -> uncheck (others then cleared)
+eq(T([R(true, true), R(true, true)], false), 'sheetOff');
+eq(T([], true), 'same');
+
 console.log('ok - ' + n + ' checks passed');

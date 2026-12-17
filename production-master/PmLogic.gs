@@ -252,7 +252,29 @@ function pmFindColumns(values) {
   return null;
 }
 
+/**
+ * Two-way columns (Preview Links, SHIPPED?, SENT, RECEIVED): which side follows which.
+ *   rows:    the sheet cells tied to one Asana step, [{on: cell has ●, last: true / false / null}]
+ *            where last = the value the sheet and Asana last agreed on (null = never seen).
+ *   asanaOn: that Asana step is checked off.
+ * Whichever side moved away from the last agreed value wins. With no memory, a check wins
+ * (nothing is ever unchecked unless both sides were seen checked before).
+ * Returns 'same' | 'asanaOn' | 'asanaOff' | 'sheetOn' | 'sheetOff' | 'wait' (some spots marked, not all).
+ */
+function pmTwoWay(rows, asanaOn) {
+  if (!rows || !rows.length) return 'same';
+  var on = rows.filter(function (r) { return r.on; });
+  if (asanaOn) {
+    if (rows.some(function (r) { return r.last === true && !r.on; })) return 'asanaOff'; // cleared on the sheet
+    return on.length === rows.length ? 'same' : 'sheetOn';
+  }
+  if (on.some(function (r) { return r.last === true; })) return 'sheetOff'; // unchecked in Asana
+  if (on.length === rows.length) return 'asanaOn';
+  return on.length ? 'wait' : 'same';
+}
+
 if (typeof module !== 'undefined') module.exports = {
+  pmTwoWay: pmTwoWay,
   pmParseIsci: pmParseIsci, pmJobsInTaskName: pmJobsInTaskName, pmCompletedAt: pmCompletedAt, pmPlannedOn: pmPlannedOn,
   pmTalentFromLines: pmTalentFromLines, pmCompleteWhy: pmCompleteWhy, pmNormalizeTalent: pmNormalizeTalent, pmRankScriptDocs: pmRankScriptDocs,
   pmPickTask: pmPickTask, pmRadioShipped: pmRadioShipped, pmSpotSubtask: pmSpotSubtask, pmYearMatches: pmYearMatches, pmTaskTrusted: pmTaskTrusted, pmFindColumns: pmFindColumns, pmFindSubtask: pmFindSubtask, PM_DOT: PM_DOT

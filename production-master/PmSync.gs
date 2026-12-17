@@ -102,7 +102,8 @@ function pmToast_(msg) {
 
 function pmSummary_(r) {
   var s = 'Updated ' + r.cells + ' cell(s) on ' + r.rows + ' row(s) from ' + r.tasks + ' Asana request(s).';
-  if (r.asana) s += ' Checked off ' + r.asana + ' subtask(s) in Asana from the sheet (Preview Links / SHIPPED? / SENT / RECEIVED).';
+  if (r.asana) s += ' Checked off ' + r.asana + ' subtask(s) in Asana from the sheet.';
+  if (r.asanaOff) s += ' Unchecked ' + r.asanaOff + ' subtask(s) in Asana (cleared on the sheet).';
   if (r.unmatched) s += ' ' + r.unmatched + ' unfinished row(s) had no matching request.';
   s += ' See the ' + PM.REPORT_TAB + ' tab for rows still waiting and why.';
   if (r.errors.length) s += ' ' + r.errors.length + ' problem(s); see Executions log. First: ' + r.errors[0];
@@ -119,10 +120,11 @@ function pmSync(opts) {
   opts = opts || {};
   var started = Date.now();
   var props = PropertiesService.getScriptProperties();
-  var res = { cells: 0, rows: 0, tasks: 0, unmatched: 0, asana: 0, errors: [], unfinished: false };
+  var res = { cells: 0, rows: 0, tasks: 0, unmatched: 0, asana: 0, asanaOff: 0, errors: [], unfinished: false };
   var report = []; // [sheet name, tab, row, ISCI, request, what's missing and why]
 
   var index = pmBuildIndex_(opts.full);
+  try { pmMemLoad_(); } catch (e) { pmMem_ = null; res.errors.push('Could not open the ' + PM_MEM_TAB + ' tab (unchecking is paused): ' + e.message); }
 
   // 1. Every unfinished row on both sheets, grouped by the Asana request it belongs to.
   var work = {}, order = [], stamps = []; // stamps: tabs that get a 'Last sync' line
@@ -157,7 +159,8 @@ function pmSync(opts) {
           continue;
         }
         // A finished request's rows only need a look if something on the sheet is still blank.
-        if (task.completed && !(need.complete || need.written || need.approved || need.talent || need.preview || need.shipped || need.sent || need.received)) continue;
+        if (task.completed && !(need.complete || need.written || need.approved || need.talent || need.preview || need.shipped || need.sent || need.received ||
+            need.previewSet || need.shippedSet || need.sentSet || need.receivedSet)) continue;
         if (!work[task.gid]) { work[task.gid] = { task: task, kind: kind, rows: [] }; order.push(task.gid); }
         work[task.gid].rows.push({ sheet: sh, tz: tz, row: r + 1, isci: isci, cols: cols, need: need,
           book: book.name, tab: tabName, label: String(values[r][cols.isci]).slice(0, 80) });
@@ -187,7 +190,7 @@ function pmSync(opts) {
     try {
       var changed = pmFillFromTask_(w);
       res.tasks++;
-      res.cells += changed.cells; res.rows += changed.rows; res.asana += changed.asana;
+      res.cells += changed.cells; res.rows += changed.rows; res.asana += changed.asana; res.asanaOff += changed.asanaOff;
       changed.waiting.forEach(function (x) { report.push(x); });
       changed.errors.forEach(function (e) { res.errors.push(e); });
     } catch (e) {
@@ -196,6 +199,7 @@ function pmSync(opts) {
     }
   }
   if (!res.unfinished) props.deleteProperty(cursorKey);
+  try { pmMemSave_(); } catch (e) { res.errors.push('Could not save the ' + PM_MEM_TAB + ' tab: ' + e.message); }
   console.log('Timing (s): index+sheets ' + ((tRows - started) / 1000).toFixed(1) + ', Asana reads ' +
     ((tFetch - tRows) / 1000).toFixed(1) + ', filling ' + ((Date.now() - tFetch) / 1000).toFixed(1) + '; ' + order.length + ' request(s)');
   stamps.forEach(function (st) {
@@ -256,64 +260,40 @@ function pmFillFromTask_(w) {
   var approved = pmIsDone(pmFindSubtask(subs, /^script\s*approval\b/i));
   // 'Send script to talent' (radio) / 'Send script to audio talent' (TV); 'Receive audio (track) from talent'.
   var sentSub = pmFindSubtask(subs, /^send\s+script\s+to\b.*\btalent\b/i), recvSub = pmFindSubtask(subs, /^receive\s+audio\b/i);
-  var docs = w.docs || null, docLines = {}, docErr = {}, out = { cells: 0, rows: 0, asana: 0, waiting: [], errors: [] };
+  var docs = w.docs || null, docLines = {}, docErr = {}, out = { cells: 0, rows: 0, asana: 0, asanaOff: 0, waiting: [], errors: [] };
   var subNames = subs.map(function (s) { return s.name; });
 
-  w.rows.forEach(function (x) {
-    var n = 0, why = [];
-    // Job numbers repeat each year: make sure this request is for this row's year before writing.
-    var trusted = pmTaskTrusted(w.task, x.isci), yearOk = pmYearMatches(subNames, x.isci, trusted);
-    if (yearOk === false && !trusted) {
+  // Job numbers repeat each year: make sure this request is for each row's year before writing.
+  var rows = w.rows.filter(function (x) {
+    x.trusted = pmTaskTrusted(w.task, x.isci); x.yearOk = pmYearMatches(subNames, x.isci, x.trusted);
+    if (x.yearOk === false && !x.trusted) {
       if (docs === null) docs = pmScriptDocs_(w.task.gid);
-      yearOk = pmYearMatches(docs.map(function (d) { return d.name; }), x.isci, false);
+      x.yearOk = pmYearMatches(docs.map(function (d) { return d.name; }), x.isci, false);
     }
-    if (yearOk === false) return; // a different year's spot with the same job number
-    // SHIPPED?: radio once every Upload subtask is checked off; TV once the spot's 'Send Links - Broadcast' is.
-    // Both ways: a dot typed in SHIPPED? checks those off in Asana.
-    if (w.kind === 'RADIO' && (x.need.shipped || x.need.shippedSet)) {
-      if (x.need.shipped) {
-        if (pmRadioShipped(subs)) n += pmSet_(x, x.cols.shipped, PM_DOT);
-        else why.push('SHIPPED?: Upload subtask(s) not all checked off');
-      } else if (trusted || yearOk === true) {
-        // Uploads cover the whole request: only once every spot of it on the sheet is marked shipped.
-        var allShipped = w.rows.every(function (r) { return r.need.shippedSet; });
-        if (allShipped) subs.filter(function (u) { return PM_UPLOAD_RE.test(String(u.name || '')) && !u.completed; })
-          .forEach(function (u) { pmPushDone_(w, x, u, x.cols.shipped, out); });
-      }
-    } else if (x.need.shipped || x.need.shippedSet) {
-      var bc = pmSpotSubtask(subs, x.isci, /^send\s+links\s*-\s*broadcast\b/i);
-      if (!bc) { /* no Broadcast step under this spot: nothing to do */ }
-      else if (x.need.shipped && bc.sub.completed) n += pmSet_(x, x.cols.shipped, PM_DOT);
-      else if (x.need.shipped) why.push('SHIPPED?: "Send Links - Broadcast" not checked off');
-      else if (!bc.sub.completed && (bc.exact || trusted)) pmPushDone_(w, x, bc.sub, x.cols.shipped, out);
-    }
-    if (x.need.preview || x.need.previewSet) {
-      var prev = pmSpotSubtask(subs, x.isci, /^send\s+links\s*-\s*preview\b/i);
-      if (!prev) { if (x.need.preview) why.push('PREVIEW LINKS: no "Send Links - Preview" subtask under this spot on the request'); }
-      else if (x.need.preview && prev.sub.completed) n += pmSet_(x, x.cols.preview, PM_DOT);
-      else if (x.need.preview) why.push('PREVIEW LINKS: "Send Links - Preview" not checked off');
-      else if (x.need.previewSet && !prev.sub.completed && (prev.exact || trusted)) pmPushDone_(w, x, prev.sub, x.cols.preview, out);
-    }
+    x.n = 0; x.why = [];
+    return x.yearOk !== false; // a different year's spot with the same job number
+  });
+  var sure = function (x) { return x.trusted || x.yearOk === true; };
+
+  // Two-way columns. Per spot (TV): Preview Links -> 'Send Links - Preview', SHIPPED? -> 'Send Links - Broadcast'.
+  // Per request: SENT, RECEIVED, and radio SHIPPED? (all the Upload steps).
+  if (w.kind === 'TV') {
+    pmTwoWaySpot_(w, rows, subs, 'preview', /^send\s+links\s*-\s*preview\b/i, 'PREVIEW LINKS', 'Send Links - Preview', out);
+    pmTwoWaySpot_(w, rows, subs, 'shipped', /^send\s+links\s*-\s*broadcast\b/i, 'SHIPPED?', 'Send Links - Broadcast', out);
+  } else {
+    var ups = subs.filter(function (u) { return PM_UPLOAD_RE.test(String(u.name || '')); });
+    if (ups.length) pmTwoWayGroup_(w, rows, 'shipped', ups, pmRadioShipped(subs), 'SHIPPED?', 'Upload subtask(s) not all checked off', out, rows.every(sure));
+  }
+  if (sentSub) pmTwoWayGroup_(w, rows, 'sent', [sentSub], !!sentSub.completed, 'SENT', '"' + String(sentSub.name).trim() + '" not checked off', out, rows.every(sure));
+  if (recvSub) pmTwoWayGroup_(w, rows, 'received', [recvSub], !!recvSub.completed, 'RECEIVED', '"' + String(recvSub.name).trim() + '" not checked off', out, rows.every(sure));
+
+  rows.forEach(function (x) {
+    var n = x.n, why = x.why;
     if (x.need.written) {
       if (written) n += pmSet_(x, x.cols.written, PM_DOT); else why.push('WRITTEN: Copywriting not checked off');
     }
     if (x.need.approved) {
       if (approved) n += pmSet_(x, x.cols.approved, PM_DOT); else why.push('APPROVED: Script Approval not checked off');
-    }
-    // No talent step on the request (e.g. TV with no audio): nothing to fill, nothing to report.
-    if (x.need.sent && sentSub) {
-      if (pmIsDone(sentSub)) n += pmSet_(x, x.cols.sent, PM_DOT); else why.push('SENT: "' + String(sentSub.name).trim() + '" not checked off');
-    } else if (x.need.sentSet && sentSub && !sentSub.completed && (trusted || yearOk === true) &&
-               w.rows.every(function (r) { return r.need.sentSet; })) {
-      // Both ways: the script goes out once per request, so only when every spot of it is marked SENT.
-      pmPushDone_(w, x, sentSub, x.cols.sent, out);
-    }
-    if (x.need.received && recvSub) {
-      if (pmIsDone(recvSub)) n += pmSet_(x, x.cols.received, PM_DOT); else why.push('RECEIVED: "' + String(recvSub.name).trim() + '" not checked off');
-    } else if (x.need.receivedSet && recvSub && !recvSub.completed && (trusted || yearOk === true) &&
-               w.rows.every(function (r) { return r.need.receivedSet; })) {
-      // Both ways: the audio comes back once per request, so only when every spot of it is marked RECEIVED.
-      pmPushDone_(w, x, recvSub, x.cols.received, out);
     }
     if (x.need.complete) {
       var at = pmCompletedAt(w.kind, subs, x.isci);
@@ -353,17 +333,129 @@ function pmFillFromTask_(w) {
   return out;
 }
 
-// Sheet -> Asana: checks off a subtask because the sheet has a dot in col.
-// Re-checks the cell just before writing, and never unchecks anything.
-function pmPushDone_(w, x, sub, col, out) {
-  if (sub.completed) return;
-  if (String(x.sheet.getRange(x.row, col + 1).getDisplayValue()).indexOf(PM_DOT) < 0) return;
-  try {
-    pmAsanaPut_('/tasks/' + sub.gid, { data: { completed: true } });
-    sub.completed = true; out.asana++;
-  } catch (e) {
-    out.errors.push(w.task.name + ': could not check off "' + String(sub.name).trim() + '" for ' + x.label + ': ' + e.message);
+/* ------------------------------ Two-way columns ------------------------------ */
+
+// Per-spot steps (TV): each spot's own 'Send Links - Preview' / 'Send Links - Broadcast'.
+function pmTwoWaySpot_(w, rows, subs, colName, re, label, stepName, out) {
+  var groups = {}, order = [];
+  rows.forEach(function (x) {
+    if (x.cols[colName] < 0 || !(x.need[colName] || x.need[colName + 'Set'])) return;
+    var m = pmSpotSubtask(subs, x.isci, re);
+    if (!m) { if (colName === 'preview' && x.need.preview) x.why.push(label + ': no "' + stepName + '" subtask under this spot on the request'); return; }
+    if (!m.sub.gid) return;
+    if (!groups[m.sub.gid]) { groups[m.sub.gid] = { sub: m.sub, rows: [], ok: true }; order.push(m.sub.gid); }
+    groups[m.sub.gid].rows.push(x);
+    if (!(m.exact || x.trusted)) groups[m.sub.gid].ok = false; // only change Asana when sure it's this spot's step
+  });
+  order.forEach(function (g) {
+    var G = groups[g];
+    pmTwoWayGroup_(w, G.rows, colName, [G.sub], !!G.sub.completed, label, '"' + stepName + '" not checked off', out, G.ok);
+  });
+}
+
+/**
+ * One Asana step (or the set of radio Upload steps) and the sheet cells tied to it.
+ * Remembers the last value both sides agreed on, so a ● cleared on the sheet unchecks the
+ * step in Asana, and a step unchecked in Asana clears the ● on the sheet.
+ */
+function pmTwoWayGroup_(w, rows, colName, steps, asanaOn, label, waitWhy, out, asanaOk) {
+  rows = rows.filter(function (x) { return x.cols[colName] >= 0 && (x.need[colName] || x.need[colName + 'Set']); });
+  if (!rows.length) return;
+  var col = function (x) { return x.cols[colName]; };
+  var state = rows.map(function (x) {
+    return { x: x, on: !!x.need[colName + 'Set'], last: pmMemGet_(x, colName) };
+  });
+  var act = pmTwoWay(state, asanaOn);
+  if (act === 'asanaOn' || act === 'asanaOff') {
+    var want = act === 'asanaOn';
+    // Re-read the cells just before changing Asana, in case someone is editing right now.
+    var still = state.every(function (s) {
+      var has = pmCellHasDot_(s.x, col(s.x));
+      return want ? has : (s.last === true && !s.on ? !has : true);
+    });
+    if (asanaOk === false || !still) act = 'skip';
+    else {
+      var okAll = true;
+      steps.forEach(function (st) {
+        if (!!st.completed === want) return;
+        try {
+          pmAsanaPut_('/tasks/' + st.gid, { data: { completed: want } });
+          st.completed = want;
+          if (want) out.asana++; else out.asanaOff++;
+        } catch (e) {
+          okAll = false;
+          out.errors.push(w.task.name + ': could not ' + (want ? 'check off' : 'uncheck') + ' "' + String(st.name).trim() + '": ' + e.message);
+        }
+      });
+      if (!okAll) act = 'skip';
+      else asanaOn = want;
+    }
   }
+  state.forEach(function (s) {
+    var x = s.x, on = s.on;
+    if (act !== 'skip' && act !== 'wait') {
+      if (asanaOn && !on) { var k = pmSet_(x, col(x), PM_DOT); x.n += k; on = !!k; }
+      else if (!asanaOn && on) { var c = pmClearDot_(x, col(x)); x.n += c; on = !c; }
+    }
+    if (on === asanaOn) pmMemSet_(x, colName, on); // remember only what both sides agree on
+    if (!on && !asanaOn) x.why.push(label + ': ' + waitWhy);
+  });
+}
+
+function pmCellHasDot_(x, col) {
+  return String(x.sheet.getRange(x.row, col + 1).getDisplayValue()).indexOf(PM_DOT) >= 0;
+}
+
+// Clears a cell only if it holds just the ● (anything else typed there is left alone). Returns 1 if cleared.
+function pmClearDot_(x, col) {
+  var cell = x.sheet.getRange(x.row, col + 1);
+  if (String(cell.getDisplayValue()).trim() !== PM_DOT) return 0;
+  cell.setValue('');
+  return 1;
+}
+
+/* Memory of the last agreed value of each two-way cell, on a hidden 'Sync Memory' tab of the newest
+   Production Master. Keyed by sheet, tab, ISCI and column, so sorting or inserting rows doesn't matter.
+   If the tab is deleted, the next run simply starts over (a check wins; nothing is unchecked). */
+var PM_MEM_TAB = 'Sync Memory';
+var pmMem_ = null;
+
+function pmMemKey_(x, colName) {
+  return [x.book, x.tab, x.isci.prefix + ' ' + x.isci.job + '-' + x.isci.len + '-' + x.isci.yy, colName].join(' | ');
+}
+
+function pmMemGet_(x, colName) {
+  if (!pmMem_) return null;
+  var v = pmMem_.map[pmMemKey_(x, colName)];
+  return v === undefined ? null : v;
+}
+
+function pmMemSet_(x, colName, on) {
+  if (!pmMem_) return;
+  var k = pmMemKey_(x, colName);
+  if (pmMem_.map[k] !== on) { pmMem_.map[k] = on; pmMem_.dirty = true; }
+}
+
+function pmMemLoad_() {
+  pmMem_ = { map: {}, dirty: false, sheet: null };
+  var ss = SpreadsheetApp.openById(PM.SHEETS[PM.SHEETS.length - 1].id);
+  var sh = ss.getSheetByName(PM_MEM_TAB);
+  if (!sh) { sh = ss.insertSheet(PM_MEM_TAB, ss.getNumSheets()); sh.hideSheet(); }
+  pmMem_.sheet = sh;
+  if (sh.getLastRow() >= 2) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (r) {
+      if (r[0]) pmMem_.map[String(r[0])] = String(r[1]) === '1' || r[1] === 1 || r[1] === true;
+    });
+  }
+}
+
+function pmMemSave_() {
+  if (!pmMem_ || !pmMem_.dirty || !pmMem_.sheet) return;
+  var keys = Object.keys(pmMem_.map).sort();
+  var sh = pmMem_.sheet;
+  sh.clearContents();
+  sh.getRange(1, 1, 1, 2).setValues([['Two-way cells: last value the sheet and Asana agreed on (used by the Asana sync; safe to ignore)', '']]);
+  if (keys.length) sh.getRange(2, 1, keys.length, 2).setValues(keys.map(function (k) { return [k, pmMem_.map[k] ? 1 : 0]; }));
 }
 
 // One cell at a time, so edits people make while the sync runs are never overwritten.

@@ -31,8 +31,19 @@ in SENT (the script goes out once per request).
 
 **Preview Links works both ways.** Put ● in Preview Links on the sheet and the next sync checks off
 that spot's *Send Links - Preview* subtask in Asana. Each spot has its own subtask, under the spot's
-heading on the request (`TCH 1032-05-27 - …:`), so only that spot's subtask is checked off. Unchecking
-is never copied either way: clearing the cell or unchecking the subtask has to be done in both places.
+heading on the request (`TCH 1032-05-27 - …:`), so only that spot's subtask is checked off.
+
+**Unchecking works both ways too** (Preview Links, SHIPPED?, SENT, RECEIVED):
+- Clear the ● on the sheet and the next sync unchecks the step in Asana. For SENT, RECEIVED and radio
+  SHIPPED?, clearing it on any one spot of a request unchecks the step, and the ● is cleared on the
+  request's other spots too (radio SHIPPED? unchecks every Upload step).
+- Uncheck the step in Asana and the next sync clears the ● on the sheet.
+
+To tell which side changed, the sync remembers the last value both sides agreed on, on a hidden tab
+called **Sync Memory** in the 2027 Production Master. Don't edit it. If it is deleted, nothing breaks:
+the sync starts remembering again, and until a cell has been seen checked on both sides it is never
+unchecked (a check always wins). Only a cell holding just ● is cleared; anything else typed there is left.
+WRITTEN, APPROVED, COMPLETE and TALENT still only fill from Asana.
 
 **Talent** is read from the Google Doc scripts attached to the request. It uses the doc named with
 the spot's job number (e.g. `WORLD 3838-30-27 - Q1 Q2 Branding`), then the Spanish `SSP_` copy,
