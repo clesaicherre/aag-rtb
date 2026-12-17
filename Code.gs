@@ -29,7 +29,7 @@ function onOpen() {
 // Tabs the script uses behind the scenes. Month tabs (e.g. "December 26") are not included.
 function helperTabs_() {
   var ss = SpreadsheetApp.getActive();
-  return [TAB_CONFIG, TAB_STORES, TAB_GROUPS, TAB_SPLITS, TAB_ADJUST, TAB_RECURRING, TAB_QUEUE, 'Toggl Check', TAB_RATE_CHECK, TAB_RATE_HISTORY]
+  return [TAB_CONFIG, TAB_STORES, TAB_GROUPS, TAB_SPLITS, TAB_ADJUST, TAB_BUDGETS, TAB_RECURRING, TAB_QUEUE, 'Toggl Check', TAB_RATE_CHECK, TAB_RATE_HISTORY]
     .map(function (n) { return ss.getSheetByName(n); }).filter(function (sh) { return sh; });
 }
 
@@ -121,8 +121,10 @@ function buildMonth_(targetKey) {
   var tidy = prepareAccrualsTab_(tabNameFor(targetKey));
   var budgetsSet = applyBudgetUpdate_();
   var cfg = loadConfig_();
+  var budgetChanged = applyBudgetChanges_(cfg, targetKey);
   CFG_ALL_ = cfg.groups.ALL.map(function (c) { return cfg.aliases[c] || c; });
   var log = [];
+  if (budgetChanged.length) log.push('Budget for this month from RTB Budget Changes: ' + budgetChanged.join(', ') + '.');
   if (budgetsSet) log.push('Monthly budgets updated on RTB Stores for ' + budgetsSet + ' stores.');
   var imported = importLegacyInstallments_(cfg);
   var shootsSeeded = seedShoots_();

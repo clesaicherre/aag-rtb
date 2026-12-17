@@ -69,6 +69,8 @@ To move or spread any single line by hand, click the line, then use
    - **RTB Recurring**: AutoFlyte and Mystery Shops, read from November.
    - **RTB Groups**: Upstate / RDU / AVL / Fort Myers members. *Check these.*
    - **RTB Splits**: AAG jobs that only some stores pay for (job number → store codes).
+   - **RTB Budget Changes**: a store's new monthly budget from a given month on (e.g. LFM $5,000
+     from 2027-01). Earlier months keep the RTB Stores budget.
    - **RTB Adjustments**: one-off changes to single jobs. Column B moves a job to a later month
      (YYYY-MM): old Accruals tab rows and Open Accrual Queue lines for it are queued for that month.
      Column C splits a job into that many installments (shipping too), whether or not the store is

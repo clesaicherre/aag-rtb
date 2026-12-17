@@ -12,6 +12,7 @@ var TAB_RECURRING = 'RTB Recurring';
 var TAB_QUEUE = 'Accrual Queue';
 var TAB_SPLITS = 'RTB Splits';
 var TAB_ADJUST = 'RTB Adjustments';
+var TAB_BUDGETS = 'RTB Budget Changes';
 
 var DEFAULT_SETTINGS = [
   ['ASANA_TV_PROJECT_NAME', '{YEAR} - TV Projects', 'Asana project names; {YEAR} is filled in from the billing month'],
@@ -71,6 +72,11 @@ var DEFAULT_ADJUST = [
   ['LFM 2620', '', 4, '4 installments, shipping too'],
   ['LFM 2621', '', 4, '4 installments, shipping too'],
   ['NAS 5006', '', 4, 'My26 Final Pricing — 4 installments']
+];
+
+// Budget changes that start in a given month. Months before keep the RTB Stores budget.
+var DEFAULT_BUDGET_CHANGES = [
+  ['LFM', '2027-01', 5000, 'Production budget $5,000 from January 2027 (December stays $4,000)']
 ];
 
 var DEFAULT_GROUPS = [
@@ -149,6 +155,26 @@ function ensureConfigTabs_() {
   if (add.length) PropertiesService.getDocumentProperties().setProperty('RTB_ADJUST_SEEDED',
     seeded.concat(add.map(function (d) { return d[0]; })).filter(String).join(','));
 
+  var bc = ss.getSheetByName(TAB_BUDGETS);
+  if (!bc) {
+    bc = ss.insertSheet(TAB_BUDGETS, ss.getNumSheets());
+    bc.getRange(1, 1, 1, 4).setValues([['Store', 'From month (YYYY-MM)', 'Monthly budget', 'Note']]);
+    bc.getRange(1, 1, 1, 4).setFontWeight('bold');
+    bc.getRange('B:B').setNumberFormat('@');
+    bc.getRange('C:C').setNumberFormat('$#,##0.00');
+    bc.setFrozenRows(1);
+  }
+  var bcHave = {};
+  bc.getDataRange().getValues().forEach(function (r) { bcHave[String(r[0]).trim().toUpperCase() + '|' + normKey_(r[1])] = 1; });
+  var bcSeeded = String(PropertiesService.getDocumentProperties().getProperty('RTB_BUDGETS_SEEDED') || '').split(',');
+  var bcAdd = DEFAULT_BUDGET_CHANGES.filter(function (d) { var k = d[0] + '|' + d[1]; return !bcHave[k] && bcSeeded.indexOf(k) < 0; });
+  if (bcAdd.length) {
+    bc.getRange(bc.getLastRow() + 1, 1, bcAdd.length, 4).setValues(bcAdd);
+    bc.autoResizeColumns(1, 4);
+    PropertiesService.getDocumentProperties().setProperty('RTB_BUDGETS_SEEDED',
+      bcSeeded.concat(bcAdd.map(function (d) { return d[0] + '|' + d[1]; })).filter(String).join(','));
+  }
+
   if (!ss.getSheetByName(TAB_RECURRING)) {
     var r = ss.insertSheet(TAB_RECURRING, ss.getNumSheets());
     var start = latest ? latest.key : '';
@@ -223,12 +249,33 @@ function loadConfig_() {
     if (month || parts > 1) cfg.adjust[m[1] + ' ' + m[2]] = { month: month, parts: parts > 1 ? Math.min(parts, 12) : 0 };
   });
 
+  cfg.budgetChanges = [];
+  var bcSheet = ss.getSheetByName(TAB_BUDGETS);
+  if (bcSheet) bcSheet.getDataRange().getValues().slice(1).forEach(function (r) {
+    var code = String(r[0] || '').trim().toUpperCase(), from = normKey_(r[1]);
+    if (code && /^\d{4}-\d{2}$/.test(from) && r[2] !== '' && !isNaN(Number(r[2])))
+      cfg.budgetChanges.push({ store: cfg.aliases[code] || code, from: from, budget: Number(r[2]) });
+  });
+
   ss.getSheetByName(TAB_RECURRING).getDataRange().getValues().slice(1).forEach(function (r) {
     if (!r[0] || r[2] === '') return;
     cfg.recurring.push({ store: String(r[0]).trim().toUpperCase(), label: String(r[1]), amount: Number(r[2]),
       section: r[3] || 'Other', first: normKey_(r[4]), last: normKey_(r[5]) });
   });
   return cfg;
+}
+
+/** Each store's budget for the month being built: the latest RTB Budget Changes row on or before it. */
+function applyBudgetChanges_(cfg, targetKey) {
+  var n = [];
+  cfg.stores.forEach(function (s) {
+    var best = null;
+    (cfg.budgetChanges || []).forEach(function (b) {
+      if (b.store === s.code && b.from <= targetKey && (!best || b.from >= best.from)) best = b;
+    });
+    if (best && best.budget !== s.budget) { s.budget = best.budget; n.push(s.code + ' $' + best.budget.toFixed(2)); }
+  });
+  return n;
 }
 
 function normKey_(v) {
