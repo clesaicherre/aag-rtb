@@ -32,7 +32,7 @@ front of the workbook. The tab uses the same layout as the tabs you build by han
    - Each client (job prefix: BGMC, CHEV and CGR count separately) gets one free deployment a
      month, on its first EB project with deployments, labelled "1 Free EB Deployment". Deployments
      on any other project (WB, ART, a second EB) are $175 each.
-   - Each client gets one WM discount a month, on its first WB project with hours: .25 hr off at
+   - Each client gets one WM discount a month, on its highest WB project (the one with the most hours): .25 hr off at
      2 hrs or less, .50 hr off over 2 hrs. If none of its WB projects has hours yet, the first one
      is marked "(WM Discount)" with a note to take it off when pricing.
    - Art tasks set to this Billing Month that have no Toggl time are listed at $0 and highlighted.

@@ -477,7 +477,7 @@ function menuTogglCheck() {
 // Art: hours and deployments come from each Asana Art task's request form (Google Doc):
 //   (DESIGN + DEVELOPMENT [+ CONQUEST + FLASH/DEV]) x hourly rate,
 //   EB Conquest + EB CRM boxes = deployments (one free per client each month, on its first EB project only),
-//   WB projects: .25 hr off (2 hrs or less) or .50 hr off (over 2 hrs), first WB project per client each month,
+//   WB projects: .25 hr off (2 hrs or less) or .50 hr off (over 2 hrs), highest WB project (most hours) per client each month,
 //   Animate/WBV box = animated banners at RATE_ANIMATED each.
 // Toggl is only used when a task has no form or the form has no hours.
 function buildArt_(cfg, ws, projects, targetKey, keep, log) {
@@ -550,14 +550,14 @@ function buildArt_(cfg, ws, projects, targetKey, keep, log) {
     priced.push({ j: j, payer: payer, storeKey: storeKey, hours: hours, deploys: deploys, anim: anim, notes: notes, flag: flag });
   });
 
-  // One WM discount per client: its first WB project with hours (or, if none has hours yet, its
-  // first WB project, with a note to take it off when pricing). One free deployment per client:
+  // One WM discount per client: its highest WB project (most hours; or, if none has hours yet,
+  // its first WB project, with a note to take it off when pricing). One free deployment per client:
   // its first EB project with deployments.
   var wbOn = /^y/i.test(String(cfg.settings.APPLY_WB_DISCOUNT));
   priced.forEach(function (x) {
     if (!wbOn || x.j.artType !== 'WB' || x.payer.kind !== 'store') return;
     var cur = wbDone[x.storeKey];
-    if (!cur || (!(cur.hours > 0) && x.hours > 0)) wbDone[x.storeKey] = x;
+    if (!cur || (x.hours || 0) > (cur.hours || 0)) wbDone[x.storeKey] = x; // most hours wins; a tie keeps the first
   });
   priced.forEach(function (x) {
     if (x.j.artType === 'EB' && x.payer.kind === 'store' && x.deploys > 0 && !freeUsed[x.storeKey]) freeUsed[x.storeKey] = x;

@@ -27,7 +27,7 @@ var DEFAULT_SETTINGS = [
   ['TOGGL_WINDOW_START_DAY', 24, 'Art hours are billed from this day of the prior month...'],
   ['TOGGL_WINDOW_END_DAY', 23, '...through this day of the billing month (or today, if earlier)'],
   ['HOURS_ROUNDING', 0.25, 'Round art hours to the nearest...'],
-  ['APPLY_WB_DISCOUNT', 'Yes', 'Take .25 hr (2 hrs or less) or .50 hr (over 2 hrs) off the first WB project per client each month'],
+  ['APPLY_WB_DISCOUNT', 'Yes', 'Take .25 hr (2 hrs or less) or .50 hr (over 2 hrs) off the highest WB project (most hours) per client each month'],
   ['MAX_INSTALLMENTS', 3, 'Never spread a job over more than this many months'],
   ['LEGACY_IMPORT_DONE', 'No', 'Set to Yes after the one-time import of open "n of m installs" lines']
 ];
