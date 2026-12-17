@@ -102,7 +102,7 @@ function pmToast_(msg) {
 
 function pmSummary_(r) {
   var s = 'Updated ' + r.cells + ' cell(s) on ' + r.rows + ' row(s) from ' + r.tasks + ' Asana request(s).';
-  if (r.asana) s += ' Checked off ' + r.asana + ' "Send Links - Preview" subtask(s) in Asana.';
+  if (r.asana) s += ' Checked off ' + r.asana + ' subtask(s) in Asana from the sheet (Preview Links / SHIPPED?).';
   if (r.unmatched) s += ' ' + r.unmatched + ' unfinished row(s) had no matching request.';
   s += ' See the ' + PM.REPORT_TAB + ' tab for rows still waiting and why.';
   if (r.errors.length) s += ' ' + r.errors.length + ' problem(s); see Executions log. First: ' + r.errors[0];
@@ -238,8 +238,10 @@ function pmNeeds_(row, cols, talentNote) {
     talentHas: ours ? tv : null, preview: blank(cols.preview), shipped: blank(cols.shipped),
     sent: blank(cols.sent), received: blank(cols.received),
     // Preview Links checked off on the sheet: check off 'Send Links - Preview' in Asana too.
-    previewSet: cols.preview >= 0 && String(row[cols.preview] == null ? '' : row[cols.preview]).indexOf(PM_DOT) >= 0 };
-  n.any = n.complete || n.written || n.approved || n.talent || n.preview || n.previewSet || n.shipped || n.sent || n.received;
+    previewSet: cols.preview >= 0 && String(row[cols.preview] == null ? '' : row[cols.preview]).indexOf(PM_DOT) >= 0,
+    // SHIPPED? marked on the sheet: check off Send Links - Broadcast (TV) / the Uploads (radio) in Asana too.
+    shippedSet: cols.shipped >= 0 && String(row[cols.shipped] == null ? '' : row[cols.shipped]).indexOf(PM_DOT) >= 0 };
+  n.any = n.complete || n.written || n.approved || n.talent || n.preview || n.previewSet || n.shipped || n.shippedSet || n.sent || n.received;
   return n;
 }
 
@@ -265,28 +267,30 @@ function pmFillFromTask_(w) {
     }
     if (yearOk === false) return; // a different year's spot with the same job number
     // SHIPPED?: radio once every Upload subtask is checked off; TV once the spot's 'Send Links - Broadcast' is.
-    if (x.need.shipped && w.kind === 'RADIO') {
-      if (pmRadioShipped(subs)) n += pmSet_(x, x.cols.shipped, PM_DOT);
-      else why.push('SHIPPED?: Upload subtask(s) not all checked off');
-    } else if (x.need.shipped) {
+    // Both ways: a dot typed in SHIPPED? checks those off in Asana.
+    if (w.kind === 'RADIO' && (x.need.shipped || x.need.shippedSet)) {
+      if (x.need.shipped) {
+        if (pmRadioShipped(subs)) n += pmSet_(x, x.cols.shipped, PM_DOT);
+        else why.push('SHIPPED?: Upload subtask(s) not all checked off');
+      } else if (trusted || yearOk === true) {
+        // Uploads cover the whole request: only once every spot of it on the sheet is marked shipped.
+        var allShipped = w.rows.every(function (r) { return r.need.shippedSet; });
+        if (allShipped) subs.filter(function (u) { return PM_UPLOAD_RE.test(String(u.name || '')) && !u.completed; })
+          .forEach(function (u) { pmPushDone_(w, x, u, x.cols.shipped, out); });
+      }
+    } else if (x.need.shipped || x.need.shippedSet) {
       var bc = pmSpotSubtask(subs, x.isci, /^send\s+links\s*-\s*broadcast\b/i);
-      if (bc && bc.sub.completed) n += pmSet_(x, x.cols.shipped, PM_DOT);
-      else if (bc) why.push('SHIPPED?: "Send Links - Broadcast" not checked off');
+      if (!bc) { /* no Broadcast step under this spot: nothing to do */ }
+      else if (x.need.shipped && bc.sub.completed) n += pmSet_(x, x.cols.shipped, PM_DOT);
+      else if (x.need.shipped) why.push('SHIPPED?: "Send Links - Broadcast" not checked off');
+      else if (!bc.sub.completed && (bc.exact || trusted)) pmPushDone_(w, x, bc.sub, x.cols.shipped, out);
     }
     if (x.need.preview || x.need.previewSet) {
       var prev = pmSpotSubtask(subs, x.isci, /^send\s+links\s*-\s*preview\b/i);
       if (!prev) { if (x.need.preview) why.push('PREVIEW LINKS: no "Send Links - Preview" subtask under this spot on the request'); }
       else if (x.need.preview && prev.sub.completed) n += pmSet_(x, x.cols.preview, PM_DOT);
       else if (x.need.preview) why.push('PREVIEW LINKS: "Send Links - Preview" not checked off');
-      else if (x.need.previewSet && !prev.sub.completed && (prev.exact || trusted)) {
-        // Re-check the sheet just before writing to Asana.
-        if (String(x.sheet.getRange(x.row, x.cols.preview + 1).getDisplayValue()).indexOf(PM_DOT) >= 0) {
-          try {
-            pmAsanaPut_('/tasks/' + prev.sub.gid, { data: { completed: true } });
-            prev.sub.completed = true; out.asana++;
-          } catch (e) { out.errors.push(w.task.name + ': could not check off "Send Links - Preview" for ' + x.label + ': ' + e.message); }
-        }
-      }
+      else if (x.need.previewSet && !prev.sub.completed && (prev.exact || trusted)) pmPushDone_(w, x, prev.sub, x.cols.preview, out);
     }
     if (x.need.written) {
       if (written) n += pmSet_(x, x.cols.written, PM_DOT); else why.push('WRITTEN: Copywriting not checked off');
@@ -337,6 +341,19 @@ function pmFillFromTask_(w) {
     if (why.length) out.waiting.push([x.book, x.tab, x.row, x.label, w.task.name, why.join(' · ')]);
   });
   return out;
+}
+
+// Sheet -> Asana: checks off a subtask because the sheet has a dot in col.
+// Re-checks the cell just before writing, and never unchecks anything.
+function pmPushDone_(w, x, sub, col, out) {
+  if (sub.completed) return;
+  if (String(x.sheet.getRange(x.row, col + 1).getDisplayValue()).indexOf(PM_DOT) < 0) return;
+  try {
+    pmAsanaPut_('/tasks/' + sub.gid, { data: { completed: true } });
+    sub.completed = true; out.asana++;
+  } catch (e) {
+    out.errors.push(w.task.name + ': could not check off "' + String(sub.name).trim() + '" for ' + x.label + ': ' + e.message);
+  }
 }
 
 // One cell at a time, so edits people make while the sync runs are never overwritten.

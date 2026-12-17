@@ -17,6 +17,11 @@ Fills four columns on the **VIDEO** and **AUDIO** tabs of the *2026 MPG Producti
 | **SHIPPED?** (Radio) | ● | when all of the request's Upload subtasks (FTP, Amplifi, Dropbox) are checked off |
 | **Preview Links** (TV) | ● | when the spot's **Send Links - Preview** subtask is checked off |
 
+**SHIPPED? works both ways too.** Put ● in SHIPPED? and the next sync checks off, in Asana:
+- TV: that spot's *Send Links - Broadcast* (each spot has its own, like Send Links - Preview).
+- Radio: the request's open *Upload* subtasks (FTP, Amplifi, Dropbox), but only once **every** spot of
+  that request on the sheet has ● in SHIPPED?, since the uploads cover the whole request.
+
 **Preview Links works both ways.** Put ● in Preview Links on the sheet and the next sync checks off
 that spot's *Send Links - Preview* subtask in Asana. Each spot has its own subtask, under the spot's
 heading on the request (`TCH 1032-05-27 - …:`), so only that spot's subtask is checked off. Unchecking
