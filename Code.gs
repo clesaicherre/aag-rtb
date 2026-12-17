@@ -550,12 +550,12 @@ function buildArt_(cfg, ws, projects, targetKey, keep, log) {
     priced.push({ j: j, payer: payer, storeKey: storeKey, hours: hours, deploys: deploys, anim: anim, notes: notes, flag: flag });
   });
 
-  // One WM discount per client: its highest WB project (most hours; or, if none has hours yet,
+  // One WM discount per client: its highest WB project of its own (AAG jobs never get it) (most hours; or, if none has hours yet,
   // its first WB project, with a note to take it off when pricing). One free deployment per client:
   // its first EB project with deployments.
   var wbOn = /^y/i.test(String(cfg.settings.APPLY_WB_DISCOUNT));
   priced.forEach(function (x) {
-    if (!wbOn || x.j.artType !== 'WB' || x.payer.kind !== 'store') return;
+    if (!wbOn || x.j.artType !== 'WB' || x.payer.kind !== 'store' || x.j.prefix === 'AAG') return; // the client's own projects only, never an AAG job
     var cur = wbDone[x.storeKey];
     if (!cur || (x.hours || 0) > (cur.hours || 0)) wbDone[x.storeKey] = x; // most hours wins; a tie keeps the first
   });
