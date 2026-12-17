@@ -13,6 +13,7 @@ Fills four columns on the **VIDEO** and **AUDIO** tabs of the *2026 MPG Producti
 | **TALENT** | the talent from the spot's script, e.g. `Ben & Randi` | as soon as the script is attached; kept up to date until Script Approval is checked off |
 | **SENT** | ● | when **Send script to talent** (radio) / **Send script to audio talent** (TV) is checked off |
 | **RECEIVED** | ● | when **Receive audio from talent** / **Receive audio track from talent** is checked off |
+| **SHIPPED?** (TV) | ● | when the spot's **Send Links - Broadcast** subtask is checked off |
 | **SHIPPED?** (Radio) | ● | when all of the request's Upload subtasks (FTP, Amplifi, Dropbox) are checked off |
 | **Preview Links** (TV) | ● | when the spot's **Send Links - Preview** subtask is checked off |
 

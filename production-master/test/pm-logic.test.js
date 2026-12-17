@@ -108,6 +108,10 @@ eq(L.pmSpotSubtask(tchAll, L.pmParseIsci('TCH 1033-05-27'), PREV).sub.gid, 'g14'
 eq(L.pmSpotSubtask(tchAll, L.pmParseIsci('TCH 1034-05-27'), PREV), null); // not on this request
 const lst24 = [{ name: 'Edit - LST 1024-15-27 - Evergreen [AEA: do not assign to anyone]' }, { name: 'Send Links - Preview' }, { name: 'Send Links - Broadcast [Assign to Cory]' }];
 eq(L.pmSpotSubtask(lst24, L.pmParseIsci('LST 1024-15-27'), PREV).exact, true);
+// TV SHIPPED?: the spot's own 'Send Links - Broadcast'
+const BC = /^send\s+links\s*-\s*broadcast\b/i;
+eq(L.pmSpotSubtask(tchAll, L.pmParseIsci('TCH 1031-05-27'), BC).sub.gid, 'g8');
+eq(L.pmSpotSubtask(lst24, L.pmParseIsci('LST 1024-15-27'), BC).sub.name, 'Send Links - Broadcast [Assign to Cory]');
 
 // On Hold messages end with 'Upload to Dropbox & send to Jess' (real SAS 3001-00-27 request)
 const sas = [{ name: 'Pre-Production:' }, { name: 'Copywriting', completed: true }, { name: 'Script approval ', completed: true },

@@ -137,7 +137,6 @@ function pmSync(opts) {
       var values = sh.getRange(1, 1, sh.getLastRow(), Math.min(sh.getLastColumn(), 26)).getValues();
       var cols = pmFindColumns(values);
       if (!cols || cols.isci < 0) { res.errors.push(book.name + ' / ' + tabName + ': could not find the ISCI or COMPLETE column.'); return; }
-      if (kind === 'TV') cols.shipped = -1; // only radio's SHIPPED? is linked to Asana
       stamps.push({ sheet: sh, tz: tz, col: pmLastHeaderCol_(values[cols.headerRow]) });
       var talentNotes = cols.talent >= 0 ? sh.getRange(1, cols.talent + 1, values.length, 1).getNotes() : [];
       for (var r = cols.headerRow + 1; r < values.length; r++) {
@@ -265,10 +264,14 @@ function pmFillFromTask_(w) {
       yearOk = pmYearMatches(docs.map(function (d) { return d.name; }), x.isci, false);
     }
     if (yearOk === false) return; // a different year's spot with the same job number
-    // Radio SHIPPED?: once every Upload subtask is checked off. (TV isn't linked.)
+    // SHIPPED?: radio once every Upload subtask is checked off; TV once the spot's 'Send Links - Broadcast' is.
     if (x.need.shipped && w.kind === 'RADIO') {
       if (pmRadioShipped(subs)) n += pmSet_(x, x.cols.shipped, PM_DOT);
       else why.push('SHIPPED?: Upload subtask(s) not all checked off');
+    } else if (x.need.shipped) {
+      var bc = pmSpotSubtask(subs, x.isci, /^send\s+links\s*-\s*broadcast\b/i);
+      if (bc && bc.sub.completed) n += pmSet_(x, x.cols.shipped, PM_DOT);
+      else if (bc) why.push('SHIPPED?: "Send Links - Broadcast" not checked off');
     }
     if (x.need.preview || x.need.previewSet) {
       var prev = pmSpotSubtask(subs, x.isci, /^send\s+links\s*-\s*preview\b/i);
