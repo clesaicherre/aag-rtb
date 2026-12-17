@@ -29,8 +29,6 @@ front of the workbook. The tab uses the same layout as the tabs you build by han
    month (the same window as your Rules tab), rounds to the nearest quarter hour, and bills at $80/hr.
    It matches time to a job by the job number in the Toggl description or project name
    (e.g. `TRA 7567`).
-   - On each store's first WB job of the month it takes off .25 hr (2 hrs or less) or .50 hr
-     (complimentary banners).
    - Each client (job prefix: BGMC, CHEV and CGR count separately) gets one free deployment a
      month, on its first EB project with deployments, labelled "1 Free EB Deployment". Deployments
      on any other project (WB, ART, a second EB) are $175 each.
