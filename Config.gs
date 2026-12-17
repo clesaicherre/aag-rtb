@@ -71,7 +71,11 @@ var DEFAULT_ADJUST = [
   ['AAG 3683', '2027-01', '', 'LFM Voicemail Greeting Message — moved to January'],
   ['LFM 2620', '', 4, '4 installments, shipping too'],
   ['LFM 2621', '', 4, '4 installments, shipping too'],
-  ['NAS 5006', '', 4, 'My26 Final Pricing — 4 installments']
+  ['NAS 5006', '', 4, 'My26 Final Pricing — 4 installments'],
+  // LFM December brought to its $4,000 budget: last November installments moved to months with room.
+  ['LFM 2375', '2027-03', '', 'New Owners :30, 2 of 2 — moved to March to bring LFM December to $4,000'],
+  ['LFM 2376', '2027-02', '', 'New Owners :15, 2 of 2, with shipping — moved to February to bring LFM December to $4,000'],
+  ['LFM 3777', '2027-02', '', 'Service Greeting Message, 2 of 2 — moved to February to bring LFM December to $4,000']
 ];
 
 // Budget changes that start in a given month. Months before keep the RTB Stores budget.
