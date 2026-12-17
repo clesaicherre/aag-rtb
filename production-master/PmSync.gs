@@ -102,7 +102,7 @@ function pmToast_(msg) {
 
 function pmSummary_(r) {
   var s = 'Updated ' + r.cells + ' cell(s) on ' + r.rows + ' row(s) from ' + r.tasks + ' Asana request(s).';
-  if (r.asana) s += ' Checked off ' + r.asana + ' subtask(s) in Asana from the sheet (Preview Links / SHIPPED? / SENT).';
+  if (r.asana) s += ' Checked off ' + r.asana + ' subtask(s) in Asana from the sheet (Preview Links / SHIPPED? / SENT / RECEIVED).';
   if (r.unmatched) s += ' ' + r.unmatched + ' unfinished row(s) had no matching request.';
   s += ' See the ' + PM.REPORT_TAB + ' tab for rows still waiting and why.';
   if (r.errors.length) s += ' ' + r.errors.length + ' problem(s); see Executions log. First: ' + r.errors[0];
@@ -241,8 +241,9 @@ function pmNeeds_(row, cols, talentNote) {
     previewSet: cols.preview >= 0 && String(row[cols.preview] == null ? '' : row[cols.preview]).indexOf(PM_DOT) >= 0,
     // SHIPPED? marked on the sheet: check off Send Links - Broadcast (TV) / the Uploads (radio) in Asana too.
     sentSet: cols.sent >= 0 && String(row[cols.sent] == null ? '' : row[cols.sent]).indexOf(PM_DOT) >= 0,
+    receivedSet: cols.received >= 0 && String(row[cols.received] == null ? '' : row[cols.received]).indexOf(PM_DOT) >= 0,
     shippedSet: cols.shipped >= 0 && String(row[cols.shipped] == null ? '' : row[cols.shipped]).indexOf(PM_DOT) >= 0 };
-  n.any = n.complete || n.written || n.approved || n.talent || n.preview || n.previewSet || n.shipped || n.shippedSet || n.sent || n.sentSet || n.received;
+  n.any = n.complete || n.written || n.approved || n.talent || n.preview || n.previewSet || n.shipped || n.shippedSet || n.sent || n.sentSet || n.received || n.receivedSet;
   return n;
 }
 
@@ -309,6 +310,10 @@ function pmFillFromTask_(w) {
     }
     if (x.need.received && recvSub) {
       if (pmIsDone(recvSub)) n += pmSet_(x, x.cols.received, PM_DOT); else why.push('RECEIVED: "' + String(recvSub.name).trim() + '" not checked off');
+    } else if (x.need.receivedSet && recvSub && !recvSub.completed && (trusted || yearOk === true) &&
+               w.rows.every(function (r) { return r.need.receivedSet; })) {
+      // Both ways: the audio comes back once per request, so only when every spot of it is marked RECEIVED.
+      pmPushDone_(w, x, recvSub, x.cols.received, out);
     }
     if (x.need.complete) {
       var at = pmCompletedAt(w.kind, subs, x.isci);

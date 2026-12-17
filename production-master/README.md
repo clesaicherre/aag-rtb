@@ -26,6 +26,9 @@ Fills four columns on the **VIDEO** and **AUDIO** tabs of the *2026 MPG Producti
 (radio) / *Send script to audio talent* (TV), once **every** spot of that request on the sheet has ●
 in SENT (the script goes out once per request).
 
+**RECEIVED works both ways too.** Put ● in RECEIVED and the next sync checks off *Receive audio
+(track) from talent*, the same way: once **every** spot of that request on the sheet has ● in RECEIVED.
+
 **Preview Links works both ways.** Put ● in Preview Links on the sheet and the next sync checks off
 that spot's *Send Links - Preview* subtask in Asana. Each spot has its own subtask, under the spot's
 heading on the request (`TCH 1032-05-27 - …:`), so only that spot's subtask is checked off. Unchecking
