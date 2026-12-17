@@ -30,7 +30,7 @@ front of the workbook. The tab uses the same layout as the tabs you build by han
    It matches time to a job by the job number in the Toggl description or project name
    (e.g. `TRA 7567`).
    - Each client (job prefix: BGMC, CHEV and CGR count separately) gets one free deployment a
-     month, on its first EB project with deployments, labelled "1 Free EB Deployment". Deployments
+     month, on its own first EB project with deployments (never a shared AAG job), labelled "1 Free EB Deployment". Deployments
      on any other project (WB, ART, a second EB) are $175 each.
    - Each client gets one WM discount a month, on its own highest WB project (the one with the most hours; shared AAG jobs never get it): .25 hr off at
      2 hrs or less, .50 hr off over 2 hrs. If none of its WB projects has hours yet, the first one
