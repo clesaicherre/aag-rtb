@@ -22,6 +22,10 @@ Fills four columns on the **VIDEO** and **AUDIO** tabs of the *2026 MPG Producti
 - Radio: the request's open *Upload* subtasks (FTP, Amplifi, Dropbox), but only once **every** spot of
   that request on the sheet has ● in SHIPPED?, since the uploads cover the whole request.
 
+**SENT works both ways too.** Put ● in SENT and the next sync checks off *Send script to talent*
+(radio) / *Send script to audio talent* (TV), once **every** spot of that request on the sheet has ●
+in SENT (the script goes out once per request).
+
 **Preview Links works both ways.** Put ● in Preview Links on the sheet and the next sync checks off
 that spot's *Send Links - Preview* subtask in Asana. Each spot has its own subtask, under the spot's
 heading on the request (`TCH 1032-05-27 - …:`), so only that spot's subtask is checked off. Unchecking
@@ -100,17 +104,17 @@ log shows how long each part of a run took.
 `node production-master/test/pm-logic.test.js` checks the parsing against real request names,
 scripts and sheet rows.
 
-## Radio row colors
+## Row colors (TV and radio)
 
-**Production Sync → Set up radio row colors** (run once) colors each row on both sheets' AUDIO tabs,
-the same way the VIDEO tab works:
+**Production Sync → Set up row colors (TV + Radio)** (run once) colors each row on both sheets'
+VIDEO and AUDIO tabs:
 
 | Color | When | Wins over |
 |---|---|---|
 | grey | SHIPPED? has ● | green, blue |
-| green | RECEIVED has ● | blue |
+| green | RECEIVED has ● (audio received) | blue |
 | blue | COMPLETE is today | |
 
 These are ordinary conditional-formatting rules, so colors change the moment a cell changes, not at the
-next sync. The tab's old whole-row rules for these columns are replaced; every other rule is kept.
-Running it again is safe.
+next sync. The tabs' old whole-row rules for these columns are replaced (on VIDEO that includes the old
+green on *Sent For Approval*); every other rule, such as Canceled, is kept. Running it again is safe.

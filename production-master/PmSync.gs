@@ -52,7 +52,7 @@ function pmAddMenu() {
     .addItem('Turn off auto-sync', 'pmMenuTriggerOff')
     .addItem('Set Asana token…', 'pmMenuSetToken')
     .addSeparator()
-    .addItem('Set up radio row colors', 'pmMenuRadioColors')
+    .addItem('Set up row colors (TV + Radio)', 'pmMenuRowColors')
     .addToUi();
 }
 
@@ -102,7 +102,7 @@ function pmToast_(msg) {
 
 function pmSummary_(r) {
   var s = 'Updated ' + r.cells + ' cell(s) on ' + r.rows + ' row(s) from ' + r.tasks + ' Asana request(s).';
-  if (r.asana) s += ' Checked off ' + r.asana + ' subtask(s) in Asana from the sheet (Preview Links / SHIPPED?).';
+  if (r.asana) s += ' Checked off ' + r.asana + ' subtask(s) in Asana from the sheet (Preview Links / SHIPPED? / SENT).';
   if (r.unmatched) s += ' ' + r.unmatched + ' unfinished row(s) had no matching request.';
   s += ' See the ' + PM.REPORT_TAB + ' tab for rows still waiting and why.';
   if (r.errors.length) s += ' ' + r.errors.length + ' problem(s); see Executions log. First: ' + r.errors[0];
@@ -240,8 +240,9 @@ function pmNeeds_(row, cols, talentNote) {
     // Preview Links checked off on the sheet: check off 'Send Links - Preview' in Asana too.
     previewSet: cols.preview >= 0 && String(row[cols.preview] == null ? '' : row[cols.preview]).indexOf(PM_DOT) >= 0,
     // SHIPPED? marked on the sheet: check off Send Links - Broadcast (TV) / the Uploads (radio) in Asana too.
+    sentSet: cols.sent >= 0 && String(row[cols.sent] == null ? '' : row[cols.sent]).indexOf(PM_DOT) >= 0,
     shippedSet: cols.shipped >= 0 && String(row[cols.shipped] == null ? '' : row[cols.shipped]).indexOf(PM_DOT) >= 0 };
-  n.any = n.complete || n.written || n.approved || n.talent || n.preview || n.previewSet || n.shipped || n.shippedSet || n.sent || n.received;
+  n.any = n.complete || n.written || n.approved || n.talent || n.preview || n.previewSet || n.shipped || n.shippedSet || n.sent || n.sentSet || n.received;
   return n;
 }
 
@@ -301,6 +302,10 @@ function pmFillFromTask_(w) {
     // No talent step on the request (e.g. TV with no audio): nothing to fill, nothing to report.
     if (x.need.sent && sentSub) {
       if (pmIsDone(sentSub)) n += pmSet_(x, x.cols.sent, PM_DOT); else why.push('SENT: "' + String(sentSub.name).trim() + '" not checked off');
+    } else if (x.need.sentSet && sentSub && !sentSub.completed && (trusted || yearOk === true) &&
+               w.rows.every(function (r) { return r.need.sentSet; })) {
+      // Both ways: the script goes out once per request, so only when every spot of it is marked SENT.
+      pmPushDone_(w, x, sentSub, x.cols.sent, out);
     }
     if (x.need.received && recvSub) {
       if (pmIsDone(recvSub)) n += pmSet_(x, x.cols.received, PM_DOT); else why.push('RECEIVED: "' + String(recvSub.name).trim() + '" not checked off');
@@ -557,46 +562,53 @@ function pmCollect_(el, lines) {
 /* --------------------------------- Row colors -------------------------------- */
 
 /**
- * Radio tab row colors, on both sheets, like the VIDEO tab:
+ * Row colors on the VIDEO and AUDIO tabs of both sheets:
  *   grey  = SHIPPED? has ●   (wins over the others)
- *   green = RECEIVED has ●
+ *   green = RECEIVED has ●   (audio received)
  *   blue  = COMPLETE is today
- * Replaces the tab's old whole-row rules for these; every other rule is kept. Safe to run again.
+ * Replaces the tabs' old whole-row rules for these (and VIDEO's old green on Sent For Approval);
+ * every other rule (Canceled, …) is kept. Safe to run again.
  */
-function pmMenuRadioColors() {
+function pmMenuRowColors() {
   var done = [];
   PM.SHEETS.forEach(function (book) {
-    var ss = SpreadsheetApp.openById(book.id), sh = ss.getSheetByName('AUDIO');
-    if (!sh) return;
-    var values = sh.getRange(1, 1, Math.min(sh.getLastRow(), 8), Math.min(sh.getLastColumn(), 26)).getValues();
-    var cols = pmFindColumns(values);
-    if (!cols || cols.complete < 0 || cols.received < 0 || cols.shipped < 0) throw new Error(book.name + ' / AUDIO: could not find COMPLETE, RECEIVED and SHIPPED? headers.');
-    var first = cols.headerRow + 2, lastCol = sh.getLastColumn();
-    var range = sh.getRange(first, 1, sh.getMaxRows() - first + 1, lastCol);
-    var ship = pmColLetter_(cols.shipped), recv = pmColLetter_(cols.received), comp = pmColLetter_(cols.complete);
-    var mine = [
-      '=REGEXMATCH($' + ship + first + '&"", "' + PM_DOT + '")',
-      '=REGEXMATCH($' + recv + first + '&"", "' + PM_DOT + '")',
-      '=$' + comp + first + '=TODAY()'];
-    var old = pmOldRowRule_(ship, recv, comp, first);
-    var keep = sh.getConditionalFormatRules().filter(function (r) {
-      var c = r.getBooleanCondition(), vals = c && c.getCriteriaValues ? c.getCriteriaValues() : [];
-      var f = String(vals[0] || '');
-      var wholeRows = r.getRanges().some(function (g) { return g.getColumn() === 1 && g.getRow() === first; });
-      return !(wholeRows && old.test(f));
+    var ss = SpreadsheetApp.openById(book.id);
+    ['VIDEO', 'AUDIO'].forEach(function (tab) {
+      var sh = ss.getSheetByName(tab);
+      if (!sh) return;
+      var values = sh.getRange(1, 1, Math.min(sh.getLastRow(), 8), Math.min(sh.getLastColumn(), 26)).getValues();
+      var cols = pmFindColumns(values);
+      if (!cols || cols.complete < 0 || cols.received < 0 || cols.shipped < 0) throw new Error(book.name + ' / ' + tab + ': could not find COMPLETE, RECEIVED and SHIPPED? headers.');
+      var header = values[cols.headerRow].map(function (v) { return String(v || '').trim().toUpperCase(); });
+      var sfa = -1;
+      for (var c = 0; c < header.length; c++) if (/^SENT\s+FOR\s+APPROVAL$/.test(header[c])) sfa = c;
+      var first = cols.headerRow + 2, lastCol = sh.getLastColumn();
+      var range = sh.getRange(first, 1, sh.getMaxRows() - first + 1, lastCol);
+      var ship = pmColLetter_(cols.shipped), recv = pmColLetter_(cols.received), comp = pmColLetter_(cols.complete);
+      var mine = [
+        '=REGEXMATCH($' + ship + first + '&"", "' + PM_DOT + '")',
+        '=REGEXMATCH($' + recv + first + '&"", "' + PM_DOT + '")',
+        '=$' + comp + first + '=TODAY()'];
+      var old = pmOldRowRule_(ship + '|' + recv + (sfa >= 0 ? '|' + pmColLetter_(sfa) : ''), comp, first);
+      var keep = sh.getConditionalFormatRules().filter(function (r) {
+        var cond = r.getBooleanCondition(), vals = cond && cond.getCriteriaValues ? cond.getCriteriaValues() : [];
+        var wholeRows = r.getRanges().some(function (g) { return g.getColumn() === 1 && g.getRow() === first; });
+        return !(wholeRows && old.test(String(vals[0] || '')));
+      });
+      var fresh = [['#999999', mine[0]], ['#00ff00', mine[1]], ['#00ffff', mine[2]]].map(function (x) {
+        return SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied(x[1]).setBackground(x[0]).setRanges([range]).build();
+      });
+      sh.setConditionalFormatRules(fresh.concat(keep));
+      done.push(book.name.replace(' MPG Production Master', '') + ' ' + tab);
     });
-    var fresh = [['#999999', mine[0]], ['#00ff00', mine[1]], ['#00ffff', mine[2]]].map(function (x) {
-      return SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied(x[1]).setBackground(x[0]).setRanges([range]).build();
-    });
-    sh.setConditionalFormatRules(fresh.concat(keep));
-    done.push(book.name);
   });
-  pmToast_('Radio row colors set on: ' + done.join(', ') + '. Grey = shipped, green = audio received, blue = COMPLETE is today.');
+  pmToast_('Row colors set on: ' + done.join(', ') + '. Grey = shipped, green = audio received, blue = COMPLETE is today.');
 }
+function pmMenuRadioColors() { pmMenuRowColors(); } // old menu name
 
 function pmColLetter_(c) { return String.fromCharCode(65 + c); } // A–Z is enough for these tabs
 
 // Matches the whole-row rules being replaced: '=$C4=today()', '=IF(REGEXMATCH($J4, "●"), 1, 0)', '=REGEXMATCH($I4&"", "●")'.
-function pmOldRowRule_(ship, recv, comp, first) {
-  return new RegExp('^=\\s*(IF\\(\\s*)?(REGEXMATCH\\(\\s*\\$(' + ship + '|' + recv + ')' + first + '\\b|\\$' + comp + first + '\\s*=\\s*TODAY\\(\\))', 'i');
+function pmOldRowRule_(dotCols, comp, first) {
+  return new RegExp('^=\\s*(IF\\(\\s*)?(REGEXMATCH\\(\\s*\\$(' + dotCols + ')' + first + '\\b|\\$' + comp + first + '\\s*=\\s*TODAY\\(\\))', 'i');
 }
