@@ -112,9 +112,8 @@ VIDEO and AUDIO tabs:
 | Color | When | Wins over |
 |---|---|---|
 | grey | SHIPPED? has ● | green, blue |
-| green | RECEIVED has ● (audio received) | blue |
+| green | TV: **Sent For Approval** has ●. Radio: **RECEIVED** has ● (audio received) | blue |
 | blue | COMPLETE is today | |
 
 These are ordinary conditional-formatting rules, so colors change the moment a cell changes, not at the
-next sync. The tabs' old whole-row rules for these columns are replaced (on VIDEO that includes the old
-green on *Sent For Approval*); every other rule, such as Canceled, is kept. Running it again is safe.
+next sync. The tabs' old whole-row rules for these columns are replaced; every other rule, such as Canceled, is kept. Running it again is safe.

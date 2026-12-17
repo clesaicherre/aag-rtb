@@ -564,9 +564,9 @@ function pmCollect_(el, lines) {
 /**
  * Row colors on the VIDEO and AUDIO tabs of both sheets:
  *   grey  = SHIPPED? has ●   (wins over the others)
- *   green = RECEIVED has ●   (audio received)
+ *   green = VIDEO: Sent For Approval has ●; AUDIO: RECEIVED has ● (audio received)
  *   blue  = COMPLETE is today
- * Replaces the tabs' old whole-row rules for these (and VIDEO's old green on Sent For Approval);
+ * Replaces the tabs' old whole-row rules for these;
  * every other rule (Canceled, …) is kept. Safe to run again.
  */
 function pmMenuRowColors() {
@@ -584,10 +584,12 @@ function pmMenuRowColors() {
       for (var c = 0; c < header.length; c++) if (/^SENT\s+FOR\s+APPROVAL$/.test(header[c])) sfa = c;
       var first = cols.headerRow + 2, lastCol = sh.getLastColumn();
       var range = sh.getRange(first, 1, sh.getMaxRows() - first + 1, lastCol);
+      if (tab === 'VIDEO' && sfa < 0) throw new Error(book.name + ' / VIDEO: could not find the Sent For Approval header.');
       var ship = pmColLetter_(cols.shipped), recv = pmColLetter_(cols.received), comp = pmColLetter_(cols.complete);
+      var green = tab === 'VIDEO' ? pmColLetter_(sfa) : recv;
       var mine = [
         '=REGEXMATCH($' + ship + first + '&"", "' + PM_DOT + '")',
-        '=REGEXMATCH($' + recv + first + '&"", "' + PM_DOT + '")',
+        '=REGEXMATCH($' + green + first + '&"", "' + PM_DOT + '")',
         '=$' + comp + first + '=TODAY()'];
       var old = pmOldRowRule_(ship + '|' + recv + (sfa >= 0 ? '|' + pmColLetter_(sfa) : ''), comp, first);
       var keep = sh.getConditionalFormatRules().filter(function (r) {
@@ -602,7 +604,7 @@ function pmMenuRowColors() {
       done.push(book.name.replace(' MPG Production Master', '') + ' ' + tab);
     });
   });
-  pmToast_('Row colors set on: ' + done.join(', ') + '. Grey = shipped, green = audio received, blue = COMPLETE is today.');
+  pmToast_('Row colors set on: ' + done.join(', ') + '. Grey = shipped; green = Sent For Approval (TV) / audio received (radio); blue = COMPLETE is today.');
 }
 function pmMenuRadioColors() { pmMenuRowColors(); } // old menu name
 
