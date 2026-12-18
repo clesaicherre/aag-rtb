@@ -163,7 +163,7 @@ function buildMonth_(targetKey) {
     if (rc.first && rc.first > targetKey) return;
     if (rc.last && rc.last < targetKey) return;
     lines.push({ store: cfg.aliases[rc.store] || rc.store, section: normSection_(rc.section), unit: 'R:' + rc.label,
-      label: rc.label, amount: rc.amount, deferrable: false, source: 'Recurring' });
+      label: rc.label, amount: rc.amount, deferrable: false, source: 'Recurring', separate: /separate/i.test(rc.section) });
   });
 
   // 3. TV and Radio from Asana
@@ -282,12 +282,18 @@ function buildMonth_(targetKey) {
   cfg.stores.forEach(function (s) {
     if (s.code === 'AAG') return;
     var mine = lines.filter(function (l) { return l.store === s.code; });
+    // Broken-out charges (e.g. TCC shoot and talent usage) are listed under the COST line and never count toward the budget.
+    var sepStores = String(cfg.settings.SEPARATE_SHOOT_STORES == null ? 'TCC' : cfg.settings.SEPARATE_SHOOT_STORES)
+      .toUpperCase().split(/[\s,]+/).filter(String);
+    var sep = mine.filter(function (l) { return l.separate || (isShootLine(l.label) && sepStores.indexOf(s.code) >= 0); });
+    mine = mine.filter(function (l) { return sep.indexOf(l) < 0; });
     mine.forEach(function (l) {
       var p = l.deferrable && parseJobName(/^shipping|^translation/i.test(l.label) ? l.jobRef : l.label);
       var a = p && cfg.adjust[p.prefix + ' ' + p.job];
       if (a && a.parts) l.forceSplit = a.parts;
     });
     var fit = fitBudget(mine, s.budget, 0, Number(cfg.settings.MAX_INSTALLMENTS || 3));
+    fit.separate = sep;
     results[s.code] = fit;
     fit.queued.forEach(function (q) {
       newQueue.push([s.code, q.line.label, q.line.amount, addMonths(targetKey, q.monthOffset), q.line.section,
@@ -1126,17 +1132,31 @@ function writeTab_(cfg, targetKey, tabName, aagLines, results, legacy) {
     if (s.code === 'AAG') return;
     var res = results[s.code];
     var ls = res ? res.lines : [];
-    if (!ls.length && !s.budget) return; // nothing to bill and no budget (e.g. COL once hosting is billed separately)
+    var sepLs = res ? res.separate || [] : [];
+    if (!ls.length && !sepLs.length && !s.budget) return; // nothing to bill and no budget (e.g. COL once hosting is billed separately)
+    var costRow = 0;
     var tot = block(monthName + ' ($' + (s.budget || 0) + ')', s.name, function () {
+      var first = rows.length + 1;
       sections(ls, true);
       st.light.push(push([]));
-    }, 'TOTAL COST', function (a, b) { return '=SUM(D' + a + ':D' + b + ')'; });
+      if (!sepLs.length) return;
+      // COST = the monthly production bill (counts toward budget); broken-out lines follow, then TOTAL COST.
+      costRow = push(['', 'COST', '', '=SUM(D' + first + ':D' + rows.length + ')', '', 'Monthly production bill (counts toward budget) — use this for the total sheet']);
+      st.total.push(costRow);
+      sepLs.forEach(function (l, i) {
+        var rn = push(['', l.label, '', l.amount == null ? '' : l.amount, '', i === 0 ? 'Billed separately — not part of the monthly production bill; separate line item on the total sheet' : '']);
+        st.light.push(rn);
+      });
+    }, 'TOTAL COST', function (a, b) {
+      return costRow ? '=D' + costRow + '+SUM(D' + (costRow + 1) + ':D' + b + ')' : '=SUM(D' + a + ':D' + b + ')';
+    });
     // Red: still over budget (or no budget set). Yellow: the build moved lines to
     // later months to get within budget, so Jess should know.
     var stillOver = res && /OVER/.test(res.status);
     if (stillOver) { st.over.push(tot); rows[tot - 1][5] = res.status + (res.actions.length ? ': ' + res.actions.join('; ') : ''); }
     else if (res && res.actions.length) { st.yellow.push(tot); rows[tot - 1][5] = res.status + ': ' + res.actions.join('; '); }
-    summary.push([s.code, s.budget, '=D' + tot, '=D' + tot + '-I' + (summary.length + 2), res ? res.status : 'OK']);
+    var billedRef = '=D' + (costRow || tot); // TCC-style blocks: production COST, not the broken-out total
+    summary.push([s.code, s.budget, billedRef, billedRef + '-I' + (summary.length + 2), res ? res.status : 'OK']);
   });
 
   // Write values, then formatting in a few batched calls.
@@ -1179,9 +1199,13 @@ function writeTab_(cfg, targetKey, tabName, aagLines, results, legacy) {
   var ahead = [1, 2, 3].map(function (n) { return addMonths(targetKey, n); });
   ahead.forEach(function (k) { var p = parseMonthKey(k); owed[0].push('Owed ' + MONTH_ABBR[p.m - 1] + ' ' + String(p.y).slice(2)); });
   owed[0].push('Owed later');
+  var sepOwed = String(cfg.settings.SEPARATE_SHOOT_STORES == null ? 'TCC' : cfg.settings.SEPARATE_SHOOT_STORES)
+    .toUpperCase().split(/[\s,]+/).filter(String);
   for (var i = 2; i <= sum.length; i++) {
+    // Broken-out shoots (TCC) are not production, so they are left out of Owed.
+    var noShoot = sepOwed.indexOf(sum[i - 1][0]) >= 0 ? ',NOT(REGEXMATCH(' + q + 'B2:B,"(?i)\\bshoot\\b"))' : '';
     var f = function (crit) {
-      return '=SUM(IFERROR(FILTER(' + q + 'C2:C,' + q + 'A2:A=H' + i + ',' + q + 'H2:H="Open",' + crit + '),0))';
+      return '=SUM(IFERROR(FILTER(' + q + 'C2:C,' + q + 'A2:A=H' + i + ',' + q + 'H2:H="Open",' + crit + noShoot + '),0))';
     };
     owed.push(ahead.map(function (k) { return f('TO_TEXT(' + q + 'D2:D)="' + k + '"'); })
       .concat([f('TO_TEXT(' + q + 'D2:D)>"' + ahead[2] + '"')]));
