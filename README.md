@@ -13,7 +13,7 @@ front of the workbook. The tab uses the same layout as the tabs you build by han
      *2027 - TV Projects*), that job is moved to the Accrual Queue for that month instead of being
      billed now. A TV/Radio request moved this way always gets a Shipping row, at $0 if it had none.
      When that month is built, the job is billed from the queue and not priced again from Asana.
-2. **Adds recurring charges** from **RTB Recurring**: AutoFlyte, Mystery Shops, COL hosting.
+2. **Adds recurring charges** from **RTB Recurring**: AutoFlyte and Mystery Shops. COL website hosting ended after November 2026 (billed separately); a store with nothing to bill and no budget gets no block on the tab.
 3. **TV and Radio from Asana.** It takes every task in *{year} - TV Projects* / *Radio Projects*
    whose **Billing Month** is the month you're building, and keeps only AAG store codes.
    FOB, WORLD, ZTOY and so on are skipped.

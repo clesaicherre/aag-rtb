@@ -1126,6 +1126,7 @@ function writeTab_(cfg, targetKey, tabName, aagLines, results, legacy) {
     if (s.code === 'AAG') return;
     var res = results[s.code];
     var ls = res ? res.lines : [];
+    if (!ls.length && !s.budget) return; // nothing to bill and no budget (e.g. COL once hosting is billed separately)
     var tot = block(monthName + ' ($' + (s.budget || 0) + ')', s.name, function () {
       sections(ls, true);
       st.light.push(push([]));
