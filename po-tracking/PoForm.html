@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { font: 14px/1.4 Lato, Arial, sans-serif; color: #222; margin: 0; padding: 4px 8px 16px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .f { margin: 0 0 14px; min-width: 0; }
+  label.t, legend { display: block; font-weight: bold; margin-bottom: 4px; padding: 0; }
+  input[type=text], input[type=date], select, textarea { width: 100%; padding: 8px; border: 1px solid #999; border-radius: 4px; font: inherit; background: #fff; color: inherit; }
+  textarea { height: 56px; resize: vertical; }
+  fieldset { border: 0; margin: 0 0 14px; padding: 0; min-width: 0; }
+  fieldset.box { border: 1px solid #ccc; border-radius: 4px; padding: 10px 12px; }
+  .opt { display: block; margin: 4px 0; }
+  .inline .opt { display: inline-block; margin-right: 18px; }
+  #clients { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); max-height: 132px; overflow-y: auto; border: 1px solid #999; border-radius: 4px; padding: 6px 8px; margin: 6px 0; }
+  #clients label { padding: 2px 0; white-space: nowrap; }
+  .hint { color: #555; font-size: 13px; margin: 4px 0 0; }
+  .note { background: #fff2cc; padding: 6px 8px; border-radius: 4px; font-size: 13px; margin: 6px 0 0; }
+  #error { background: #f4cccc; padding: 8px 10px; border-radius: 4px; margin: 0 0 12px; }
+  button { font: inherit; font-weight: bold; padding: 9px 18px; border-radius: 4px; border: 1px solid #444; background: #444; color: #fff; cursor: pointer; }
+  button.second { background: #fff; color: #222; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid #1a5fb4; outline-offset: 1px; }
+  [hidden] { display: none !important; }
+  #done table { border-collapse: collapse; margin: 0 0 16px; }
+  #done td { padding: 5px 16px 5px 0; border-bottom: 1px solid #ddd; }
+</style>
+</head>
+<body>
+<p id="loading">Loading…</p>
+
+<form id="form" hidden novalidate>
+  <div class="row">
+    <div class="f"><label class="t" for="issuedBy">Purchaser</label><select id="issuedBy"></select></div>
+    <div class="f"><label class="t" for="date">Date issued</label><input type="date" id="date"></div>
+  </div>
+  <div class="row">
+    <div class="f">
+      <label class="t" for="vendor">Vendor</label><select id="vendor"></select>
+      <input type="text" id="vendorOther" aria-label="Vendor name" placeholder="Vendor name" style="margin-top:6px" hidden>
+    </div>
+    <div class="f"><label class="t" for="month">Bill month</label><select id="month"></select></div>
+  </div>
+
+  <fieldset>
+    <legend>Client <span id="count" style="font-weight:normal"></span></legend>
+    <input type="text" id="find" aria-label="Find a client code" placeholder="Find a client code">
+    <div id="clients"></div>
+    <input type="text" id="clientOther" aria-label="Client not listed" placeholder="Client not listed? Type it here, with commas between several">
+  </fieldset>
+
+  <fieldset id="multiBox" class="box" hidden>
+    <legend>More than one client</legend>
+    <label class="opt"><input type="radio" name="multi" value="one" checked> One PO that lists all of them</label>
+    <label class="opt"><input type="radio" name="multi" value="each"> A separate PO for each</label>
+    <div id="amountsBox" hidden style="margin:6px 0 0 22px">
+      <label class="opt"><input type="radio" name="amounts" value="same" checked> The amounts below are for each client</label>
+      <label class="opt"><input type="radio" name="amounts" value="split"> The amounts below are the total, to split evenly</label>
+    </div>
+  </fieldset>
+
+  <div class="f"><label class="t" for="description">Description</label><textarea id="description"></textarea></div>
+
+  <fieldset class="inline">
+    <legend>Is this dealership materials?</legend>
+    <label class="opt"><input type="radio" name="materials" value="yes"> Yes</label>
+    <label class="opt"><input type="radio" name="materials" value="no"> No</label>
+    <p id="matNote" class="note" hidden></p>
+  </fieldset>
+
+  <fieldset class="inline">
+    <legend>Do you have the final cost?</legend>
+    <label class="opt"><input type="radio" name="waiting" value="" checked> Yes</label>
+    <label class="opt"><input type="radio" name="waiting" value="Quote"> Waiting on quote</label>
+    <label class="opt"><input type="radio" name="waiting" value="Actuals"> Waiting on actuals</label>
+    <p id="waitNote" class="hint" hidden>You will get a weekly reminder until the cost is filled in on the sheet.</p>
+  </fieldset>
+
+  <div class="row" id="moneyRow">
+    <div class="f"><label class="t" for="cost" id="costLabel">Vendor cost</label><input type="text" id="cost" inputmode="decimal" placeholder="0.00"></div>
+    <div class="f">
+      <label class="t" for="clientQuote" id="quoteLabel">Client quote (optional)</label><input type="text" id="clientQuote" inputmode="decimal" placeholder="0.00">
+      <p id="quoteHint" class="hint" hidden>No markup? Enter the vendor cost.</p>
+    </div>
+  </div>
+  <div class="row">
+    <div class="f"><label class="t" for="card" id="cardLabel">Card or payment</label><select id="card"></select></div>
+    <div class="f"><label class="t" for="checkNo">Check or invoice number (optional)</label><input type="text" id="checkNo"></div>
+  </div>
+  <div class="f"><label class="t" for="other">Job numbers or notes (optional)</label><textarea id="other"></textarea></div>
+
+  <p id="error" role="alert" hidden></p>
+  <button type="submit" id="save">Create PO</button>
+</form>
+
+<div id="done" hidden>
+  <p><b id="doneTitle"></b></p>
+  <table><tbody id="doneRows"></tbody></table>
+  <button type="button" id="again">Enter another</button>
+  <button type="button" class="second" id="close">Close</button>
+</div>
+
+<script>
+  var data, $ = function (id) { return document.getElementById(id); };
+  var picked = function (name) { var e = document.querySelector('input[name=' + name + ']:checked'); return e ? e.value : null; };
+
+  function options(sel, items, first) {
+    sel.textContent = '';
+    if (first) sel.add(new Option(first, ''));
+    items.forEach(function (i) { sel.add(new Option(i.label, i.value)); });
+  }
+  function fail(e) {
+    $('loading').hidden = true; $('form').hidden = false;
+    $('error').textContent = e.message || String(e); $('error').hidden = false;
+    $('save').disabled = false; refresh();
+    $('error').scrollIntoView({ block: 'nearest' });
+  }
+  function clients() {
+    var out = [].map.call(document.querySelectorAll('#clients input:checked'), function (c) { return c.value; });
+    $('clientOther').value.split(',').forEach(function (c) { c = c.trim(); if (c && out.indexOf(c) < 0) out.push(c); });
+    return out;
+  }
+
+  function start(d) {
+    data = d;
+    options($('issuedBy'), d.employees.map(function (e) { return { value: e.email, label: e.name }; }), 'Choose…');
+    options($('vendor'), d.vendors.map(function (v) { return { value: v.name, label: v.name }; })
+      .concat([{ value: '__other', label: 'Not listed…' }]), 'Choose…');
+    options($('month'), d.months, 'Choose…');
+    options($('card'), d.cards.map(function (c) { return { value: c, label: c }; }), 'Choose…');
+    d.clients.forEach(function (c) {
+      var l = document.createElement('label'), i = document.createElement('input');
+      i.type = 'checkbox'; i.value = c;
+      l.appendChild(i); l.appendChild(document.createTextNode(' ' + c)); $('clients').appendChild(l);
+    });
+    reset();
+    $('loading').hidden = true;
+  }
+  function reset() {
+    $('form').reset();
+    $('issuedBy').value = data.me; if ($('issuedBy').selectedIndex < 0) $('issuedBy').value = '';
+    $('date').value = data.today;
+    var cur = data.months.filter(function (m) { return m.current; })[0]; $('month').value = cur ? cur.value : '';
+    $('error').hidden = true; $('done').hidden = true; $('form').hidden = false; $('save').disabled = false;
+    refresh();
+  }
+
+  function refresh() {
+    var n = clients().length, wait = picked('waiting'), mat = picked('materials') === 'yes', each = n > 1 && picked('multi') === 'each';
+    var v = data && data.vendors.filter(function (x) { return x.name === $('vendor').value; })[0];
+    var q = $('find').value.trim().toLowerCase();
+    [].forEach.call($('clients').children, function (l) {
+      var i = l.firstChild; l.hidden = !!q && !i.checked && i.value.toLowerCase().indexOf(q) < 0;
+    });
+    $('count').textContent = n > 1 ? '(' + n + ' selected)' : '';
+    $('vendorOther').hidden = $('vendor').value !== '__other';
+    $('multiBox').hidden = n < 2; $('amountsBox').hidden = !each || wait === 'Quote';
+    $('matNote').hidden = !(v && v.materials && !mat);
+    if (v) $('matNote').textContent = v.name + ' orders are usually dealership materials. Choose Yes if this one is for a store.';
+    $('waitNote').hidden = !wait;
+    $('moneyRow').hidden = wait === 'Quote';
+    $('costLabel').textContent = wait === 'Actuals' ? 'Estimated vendor cost (optional)' : 'Vendor cost';
+    $('quoteLabel').textContent = mat && !wait ? 'Client quote' : 'Client quote (optional)';
+    $('quoteHint').hidden = !(mat && !wait);
+    $('cardLabel').textContent = wait ? 'Card or payment (optional)' : 'Card or payment';
+    $('save').textContent = each ? 'Create ' + n + ' POs' : 'Create PO';
+  }
+
+  $('form').addEventListener('input', refresh);
+  $('form').addEventListener('change', refresh);
+  $('find').addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+  $('form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    if ($('save').disabled) return;
+    $('error').hidden = true; $('save').disabled = true; $('save').textContent = 'Saving…';
+    var mat = picked('materials');
+    google.script.run.withSuccessHandler(function (made) {
+      $('form').hidden = true; $('done').hidden = false;
+      $('doneTitle').textContent = made.length === 1 ? 'PO ' + made[0].po + ' created' : made.length + ' POs created';
+      $('doneRows').textContent = '';
+      made.forEach(function (m) {
+        var tr = $('doneRows').insertRow(); tr.insertCell().textContent = m.po; tr.insertCell().textContent = m.client;
+      });
+      $('again').focus();
+    }).withFailureHandler(fail).createPos({
+      issuedBy: $('issuedBy').value, date: $('date').value, month: $('month').value,
+      vendor: $('vendor').value === '__other' ? $('vendorOther').value : $('vendor').value,
+      clients: clients(), multi: picked('multi'), amounts: picked('amounts'), description: $('description').value,
+      materials: mat === null ? null : mat === 'yes', waiting: picked('waiting'), cost: $('cost').value,
+      clientQuote: $('clientQuote').value, card: $('card').value, checkNo: $('checkNo').value, other: $('other').value
+    });
+  });
+  $('again').addEventListener('click', reset);
+  $('close').addEventListener('click', function () { google.script.host.close(); });
+  google.script.run.withSuccessHandler(start).withFailureHandler(fail).getPoFormData();
+</script>
+</body>
+</html>
