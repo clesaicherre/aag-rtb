@@ -5,10 +5,12 @@
 <meta charset="utf-8">
 <style>
   * { box-sizing: border-box; }
-  body { font: 14px/1.4 Lato, Arial, sans-serif; color: #222; margin: 0; padding: 4px 8px 16px; }
+  body { font: 14px/1.4 Lato, Arial, sans-serif; color: #222; max-width: 640px; margin: 0 auto; padding: 12px 12px 24px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  #me { padding: 8px 0; overflow-wrap: anywhere; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .f { margin: 0 0 14px; min-width: 0; }
-  label.t, legend { display: block; font-weight: bold; margin-bottom: 4px; padding: 0; }
+  label.t, span.t, legend { display: block; font-weight: bold; margin-bottom: 4px; padding: 0; }
   input[type=text], input[type=date], select, textarea { width: 100%; padding: 8px; border: 1px solid #999; border-radius: 4px; font: inherit; background: #fff; color: inherit; }
   textarea { height: 56px; resize: vertical; }
   fieldset { border: 0; margin: 0 0 14px; padding: 0; min-width: 0; }
@@ -21,7 +23,7 @@
   .note { background: #fff2cc; padding: 6px 8px; border-radius: 4px; font-size: 13px; margin: 6px 0 0; }
   #error { background: #f4cccc; padding: 8px 10px; border-radius: 4px; margin: 0 0 12px; }
   button { font: inherit; font-weight: bold; padding: 9px 18px; border-radius: 4px; border: 1px solid #444; background: #444; color: #fff; cursor: pointer; }
-  button.second { background: #fff; color: #222; }
+  #toSheet { margin-left: 14px; }
   button:disabled { opacity: .5; cursor: default; }
   :focus-visible { outline: 2px solid #1a5fb4; outline-offset: 1px; }
   [hidden] { display: none !important; }
@@ -30,11 +32,12 @@
 </style>
 </head>
 <body>
+<h1>New PO</h1>
 <p id="loading">Loading…</p>
 
 <form id="form" hidden novalidate>
   <div class="row">
-    <div class="f"><label class="t" for="issuedBy">Purchaser</label><select id="issuedBy"></select></div>
+    <div class="f"><span class="t">Issued by</span><div id="me"></div></div>
     <div class="f"><label class="t" for="date">Date issued</label><input type="date" id="date"></div>
   </div>
   <div class="row">
@@ -98,9 +101,10 @@
 
 <div id="done" hidden>
   <p><b id="doneTitle"></b></p>
+  <p id="doneNote" class="note" hidden></p>
   <table><tbody id="doneRows"></tbody></table>
   <button type="button" id="again">Enter another</button>
-  <button type="button" class="second" id="close">Close</button>
+  <a id="toSheet">Open the row in the sheet</a>
 </div>
 
 <script>
@@ -113,7 +117,7 @@
     items.forEach(function (i) { sel.add(new Option(i.label, i.value)); });
   }
   function fail(e) {
-    $('loading').hidden = true; $('form').hidden = false;
+    if (!data) { $('loading').textContent = e.message || String(e); return; }
     $('error').textContent = e.message || String(e); $('error').hidden = false;
     $('save').disabled = false; refresh();
     $('error').scrollIntoView({ block: 'nearest' });
@@ -126,7 +130,7 @@
 
   function start(d) {
     data = d;
-    options($('issuedBy'), d.employees.map(function (e) { return { value: e.email, label: e.name }; }), 'Choose…');
+    $('me').textContent = d.me;
     options($('vendor'), d.vendors.map(function (v) { return { value: v.name, label: v.name }; })
       .concat([{ value: '__other', label: 'Not listed…' }]), 'Choose…');
     options($('month'), d.months, 'Choose…');
@@ -141,7 +145,6 @@
   }
   function reset() {
     $('form').reset();
-    $('issuedBy').value = data.me; if ($('issuedBy').selectedIndex < 0) $('issuedBy').value = '';
     $('date').value = data.today;
     var cur = data.months.filter(function (m) { return m.current; })[0]; $('month').value = cur ? cur.value : '';
     $('error').hidden = true; $('done').hidden = true; $('form').hidden = false; $('save').disabled = false;
@@ -177,16 +180,18 @@
     if ($('save').disabled) return;
     $('error').hidden = true; $('save').disabled = true; $('save').textContent = 'Saving…';
     var mat = picked('materials');
-    google.script.run.withSuccessHandler(function (made) {
+    google.script.run.withSuccessHandler(function (saved) {
+      var made = saved.pos;
       $('form').hidden = true; $('done').hidden = false;
       $('doneTitle').textContent = made.length === 1 ? 'PO ' + made[0].po + ' created' : made.length + ' POs created';
+      $('doneNote').textContent = saved.note; $('doneNote').hidden = !saved.note; $('toSheet').href = made[0].url;
       $('doneRows').textContent = '';
       made.forEach(function (m) {
         var tr = $('doneRows').insertRow(); tr.insertCell().textContent = m.po; tr.insertCell().textContent = m.client;
       });
       $('again').focus();
     }).withFailureHandler(fail).createPos({
-      issuedBy: $('issuedBy').value, date: $('date').value, month: $('month').value,
+      date: $('date').value, month: $('month').value,
       vendor: $('vendor').value === '__other' ? $('vendorOther').value : $('vendor').value,
       clients: clients(), multi: picked('multi'), amounts: picked('amounts'), description: $('description').value,
       materials: mat === null ? null : mat === 'yes', waiting: picked('waiting'), cost: $('cost').value,
@@ -194,7 +199,6 @@
     });
   });
   $('again').addEventListener('click', reset);
-  $('close').addEventListener('click', function () { google.script.host.close(); });
   google.script.run.withSuccessHandler(start).withFailureHandler(fail).getPoFormData();
 </script>
 </body>

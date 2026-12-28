@@ -1,5 +1,8 @@
 /**
- * TMG PO Tracking: entry form and weekly reminders.
+ * TMG PO Tracking: entry form, row locking and weekly reminders.
+ *
+ * Keep this in its own Apps Script project that only the PO admin can open, not in the sheet's Extensions menu.
+ * It runs with the admin's access, and anyone who can edit the sheet can also edit a script attached to it.
  *
  * Status, What's missing and Days open are formulas on the year tabs (columns S:U).
  * This script only reads them. Dropdown choices come from the PO Lists tab and
@@ -13,21 +16,47 @@ var PO_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
   'November', 'December'];
 var PO_TRIGGER = 'sendWeeklyPoReminders';
 
-function onOpen() {
-  SpreadsheetApp.getUi().createMenu('PO Tracking')
-    .addItem('New PO…', 'menuNewPo')
-    .addSeparator()
-    .addItem('Preview reminders', 'menuPreviewReminders')
-    .addItem('Email me a test copy', 'menuTestReminders')
-    .addItem('Start weekly schedule…', 'menuStartReminders')
-    .addItem('Stop weekly schedule', 'menuStopReminders')
-    .addToUi();
+/** The PO spreadsheet. This is the test copy; change it when moving to the live sheet. */
+var PO_SHEET_ID = '1hI-V9OOcN3tb3Nk3b2jRm3geaPFvpP2EKHiDH_3lGLk';
+
+/**
+ * What employees can still edit once a PO exists, as [first column, how many]: Bill Month (F), then Vendor quote,
+ * Client quote, Dealership Materials, Billed to client and the two payment columns (H:M), and Waiting on (R).
+ */
+var PO_OPEN_COLS = [[PO_COL.MONTH, 1], [PO_COL.COST, 6], [PO_COL.WAITING, 1]];
+
+function poSs_() { return SpreadsheetApp.openById(PO_SHEET_ID); }
+
+// ---------------------------------------------------------------- Web app
+// Runs as the person who deployed it, so it can write to locked rows. Any function here whose name does not end in _
+// can be called from the page by anyone in the company, so each one checks who is asking.
+
+function doGet(e) {
+  var admin = e && e.parameter && e.parameter.page === 'admin';
+  return HtmlService.createHtmlOutputFromFile(admin ? 'PoAdmin' : 'PoForm').setTitle(admin ? 'PO admin' : 'New PO')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function poMe_() {
+  var me = Session.getActiveUser().getEmail().trim().toLowerCase();
+  if (!me) throw new Error('Google did not say who you are. Sign in with your company account and open the form again.');
+  return me;
+}
+
+/** The person who deployed the web app, plus anyone under Admins on PO Settings. */
+function poAdmins_() {
+  return [Session.getEffectiveUser().getEmail().toLowerCase()].concat(poSettings_().admins)
+    .filter(function (a, i, all) { return a && all.indexOf(a) === i; });
+}
+
+function poRequireAdmin_() {
+  if (poAdmins_().indexOf(poMe_()) < 0) throw new Error('Only a PO admin can use this page.');
 }
 
 // ---------------------------------------------------------------- Year tabs
 
 function poSheet_(year) {
-  var sh = SpreadsheetApp.getActive().getSheetByName(String(year));
+  var sh = poSs_().getSheetByName(String(year));
   if (!sh) throw new Error('There is no ' + year + ' tab. Create it before entering POs for ' + year + '.');
   var head = sh.getRange(1, 1, 1, PO_LAST_COL).getDisplayValues()[0];
   if (head[PO_COL.VENDOR - 1] !== 'Vendor' || head[PO_COL.STATUS - 1] !== 'Status') {
@@ -38,7 +67,7 @@ function poSheet_(year) {
 
 /** Year tabs that have the status columns, e.g. ['2026', '2027']. */
 function poYears_() {
-  return SpreadsheetApp.getActive().getSheets().filter(function (sh) {
+  return poSs_().getSheets().filter(function (sh) {
     return /^\d{4}$/.test(sh.getName()) && sh.getMaxColumns() >= PO_LAST_COL &&
       sh.getRange(1, PO_COL.STATUS).getDisplayValue() === 'Status';
   }).map(function (sh) { return sh.getName(); }).sort();
@@ -55,20 +84,25 @@ function poColumnList_(rows, c) {
 }
 
 function poEmployees_() {
-  return SpreadsheetApp.getActive().getSheetByName('QB Employees').getDataRange().getDisplayValues().slice(3)
+  return poSs_().getSheetByName('QB Employees').getDataRange().getDisplayValues().slice(3)
     .filter(function (r) { return r[0].indexOf('@') > 0 && r[5] === 'Active' && r[6] !== 'QB Functionality'; })
     .map(function (r) { return { email: r[0].trim().toLowerCase(), first: r[1].trim(), name: r[3].trim() }; });
 }
 
+function poEmails_(v) {
+  return String(v || '').split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(String);
+}
+
 function poSettings_() {
-  var ss = SpreadsheetApp.getActive(), s = {};
+  var ss = poSs_(), s = {};
   ss.getSheetByName('PO Settings').getDataRange().getValues().slice(1).forEach(function (r) {
     s[String(r[0]).trim()] = r[1];
   });
   var hour = Number(s['Reminder hour']), overdue = Number(s['Overdue after (days)']);
   return {
     on: String(s['Reminders on']).trim() === 'Yes',
-    managers: String(s['Manager email'] || '').split(',').map(function (x) { return x.trim(); }).filter(String),
+    managers: poEmails_(s['Manager email']),
+    admins: poEmails_(s['Admins']),
     day: String(s['Reminder day'] || 'Monday').trim().toUpperCase(),
     hour: hour >= 0 && hour <= 23 && s['Reminder hour'] !== '' ? hour : 8,
     overdue: overdue > 0 ? overdue : 30,
@@ -78,13 +112,9 @@ function poSettings_() {
 
 // ---------------------------------------------------------------- Entry form
 
-function menuNewPo() {
-  var html = HtmlService.createHtmlOutputFromFile('PoForm').setWidth(640).setHeight(700);
-  SpreadsheetApp.getUi().showModalDialog(html, 'New PO');
-}
-
 function getPoFormData() {
-  var ss = SpreadsheetApp.getActive(), tz = ss.getSpreadsheetTimeZone(), now = new Date();
+  var me = poMe_(), ss = poSs_(), tz = ss.getSpreadsheetTimeZone(), now = new Date();
+  var known = poEmployees_().filter(function (e) { return e.email === me; })[0];
   var rows = ss.getSheetByName('PO Lists').getDataRange().getDisplayValues().slice(1);
   return {
     vendors: rows.filter(function (r) { return r[0].trim(); })
@@ -93,8 +123,7 @@ function getPoFormData() {
     cards: poColumnList_(rows, 3),
     months: poMonthOptions_(poYears_(), Number(Utilities.formatDate(now, tz, 'yyyy')),
       Number(Utilities.formatDate(now, tz, 'M'))),
-    employees: poEmployees_().map(function (e) { return { email: e.email, name: e.name }; }),
-    me: Session.getActiveUser().getEmail().toLowerCase(),
+    me: known ? known.name + ' (' + me + ')' : me,
     today: Utilities.formatDate(now, tz, 'yyyy-MM-dd')
   };
 }
@@ -113,7 +142,7 @@ function poMonthOptions_(years, year, month) {
 }
 
 /** Turns a submitted form into one record per PO. Throws a readable message if something is missing. */
-function poRecords_(f) {
+function poRecords_(f, issuedBy) {
   var need = [], waiting = f.waiting || '';
   var text = function (v) { return String(v == null ? '' : v).trim(); };
   var money = function (v, label) {
@@ -129,7 +158,6 @@ function poRecords_(f) {
   var quote = waiting === 'Quote' ? '' : money(f.clientQuote, 'Client quote');
   var month = /^(\d{4})\|(.+)$/.exec(text(f.month));
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text(f.date))) need.push('date');
-  if (!text(f.issuedBy)) need.push('purchaser');
   if (!text(f.vendor)) need.push('vendor');
   if (!clients.length) need.push('client');
   if (!month) need.push('bill month');
@@ -147,7 +175,7 @@ function poRecords_(f) {
   var split = each && f.amounts === 'split';
   var costs = split ? poSplit_(cost, names.length) : null, quotes = split ? poSplit_(quote, names.length) : null;
   return names.map(function (client, i) {
-    return { year: month[1], date: text(f.date), issuedBy: text(f.issuedBy), vendor: text(f.vendor), client: client,
+    return { year: month[1], date: text(f.date), issuedBy: issuedBy, vendor: text(f.vendor), client: client,
       month: month[2], description: text(f.description), cost: split ? costs[i] : cost,
       clientQuote: split ? quotes[i] : quote, materials: f.materials, checkNo: text(f.checkNo), card: text(f.card),
       other: text(f.other), waiting: waiting };
@@ -164,10 +192,10 @@ function poSplit_(total, n) {
 /** Stops typed text from being read as a formula. */
 function poText_(v) { return /^[=+\-@]/.test(v) ? "'" + v : v; }
 
-/** Called by the form. Fills the next empty numbered rows and returns their PO numbers. */
+/** Called by the form. Fills the next empty numbered rows, unlocks their editable columns, returns the PO numbers. */
 function createPos(form) {
-  var recs = poRecords_(form), ss = SpreadsheetApp.getActive(), n = recs.length;
-  var lock = LockService.getDocumentLock();
+  var recs = poRecords_(form, poMe_()), ss = poSs_(), n = recs.length;
+  var lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) throw new Error('Someone else is entering a PO. Try again in a moment.');
   try {
     var sh = poSheet_(recs[0].year);
@@ -189,21 +217,68 @@ function createPos(form) {
     }));
     sh.getRange(first, PO_COL.WAITING, n, 1).setValues(recs.map(function (r) { return [r.waiting]; }));
     SpreadsheetApp.flush();
-    return target.map(function (r, i) { return { po: r[0], client: recs[i].client }; });
+    var note = '';
+    // The PO exists by now, so a locking problem must not look like a failed save and get entered twice.
+    try { poLock_(sh); } catch (e) {
+      console.error(e);
+      note = 'It was saved, but its editable cells are still locked. Ask a PO admin to use "Lock the sheet" on the admin page.';
+    }
+    var url = poTabUrl_(ss, sh);
+    return { note: note, pos: target.map(function (r, i) { return { po: r[0], client: recs[i].client, url: url + (first + i) }; }) };
   } finally {
     lock.releaseLock();
   }
+}
+
+function poTabUrl_(ss, sh) { return ss.getUrl().replace(/[#?].*$/, '') + '#gid=' + sh.getSheetId() + '&range=A'; }
+
+// ---------------------------------------------------------------- Locking
+
+/** Runs of rows that hold a PO, as [first row, number of rows]. Blank rows stay locked. */
+function poRowRuns_(rows) {
+  var out = [];
+  rows.forEach(function (r, i) {
+    if (!poRowUsed_(r)) return;
+    var last = out[out.length - 1];
+    if (last && last[0] + last[1] === i + 2) last[1]++; else out.push([i + 2, 1]);
+  });
+  return out;
+}
+
+/** Locks a year tab except for the editable columns of rows that already hold a PO. */
+function poLock_(sh, reset) {
+  var open = [];
+  poRowRuns_(sh.getRange(2, 1, sh.getMaxRows() - 1, PO_LAST_COL).getDisplayValues()).forEach(function (run) {
+    PO_OPEN_COLS.forEach(function (c) { open.push(sh.getRange(run[0], c[0], run[1], c[1])); });
+  });
+  poProtect_(sh, 'POs are created from the PO Tracking menu', reset).setUnprotectedRanges(open);
+}
+
+/** Sheet-wide lock that only PO admins can get past. The people on it are set when it is new or on reset. */
+function poProtect_(sh, why, reset) {
+  var p = sh.getProtections(SpreadsheetApp.ProtectionType.SHEET)[0], fresh = !p;
+  if (fresh) p = sh.protect();
+  if (!p.canEdit()) throw new Error('The ' + sh.getName() + ' tab was locked by someone else.');
+  if (fresh || reset) {
+    p.setDescription(why).setWarningOnly(false);
+    p.addEditors(poAdmins_());
+    var admins = poAdmins_();
+    p.removeEditors(p.getEditors().map(function (u) { return u.getEmail(); })
+      .filter(function (x) { return admins.indexOf(x.toLowerCase()) < 0; }));
+    if (p.canDomainEdit()) p.setDomainEdit(false);
+  }
+  return p;
 }
 
 // ---------------------------------------------------------------- Reminders
 
 /** Every open PO on the year tabs, oldest first. */
 function openPos_(from) {
-  var ss = SpreadsheetApp.getActive(), tz = ss.getSpreadsheetTimeZone(), out = [];
+  var ss = poSs_(), tz = ss.getSpreadsheetTimeZone(), out = [];
   poYears_().forEach(function (year) {
     var sh = poSheet_(year), range = sh.getRange(2, 1, sh.getMaxRows() - 1, PO_LAST_COL);
     var vals = range.getValues(), shown = range.getDisplayValues();
-    var link = ss.getUrl().replace(/[#?].*$/, '') + '#gid=' + sh.getSheetId() + '&range=A';
+    var link = poTabUrl_(ss, sh);
     vals.forEach(function (v, i) {
       var d = shown[i], status = d[PO_COL.STATUS - 1], date = v[PO_COL.DATE - 1];
       if (!status || status === 'Complete') return;
@@ -275,63 +350,81 @@ function poDigest_(mails) {
   }).join('');
 }
 
-function menuPreviewReminders() {
-  var html = HtmlService.createHtmlOutput('<base target="_blank"><div style="font-family:Arial,sans-serif;font-size:13px">' +
-    poDigest_(currentReminders_()) + '</div>').setWidth(1000).setHeight(650);
-  SpreadsheetApp.getUi().showModalDialog(html, 'Reminder preview');
+// ---------------------------------------------------------------- Admin page
+
+function adminStatus() {
+  poRequireAdmin_();
+  var cfg = poSettings_();
+  return { on: cfg.on && poTriggers_().length > 0, managers: cfg.managers.join(', '), overdue: cfg.overdue,
+    day: cfg.day.charAt(0) + cfg.day.slice(1).toLowerCase(), sheet: poSs_().getName(), url: poSs_().getUrl() };
 }
 
-function menuTestReminders() {
-  var me = Session.getActiveUser().getEmail();
+/** Locks every year tab that has the status columns, plus the lists and settings. Safe to run again. */
+function adminLock() {
+  poRequireAdmin_();
+  var ss = poSs_(), years = poYears_(), lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('Someone is entering a PO. Try again in a moment.');
+  try {
+    years.forEach(function (y) { poLock_(poSheet_(y), true); });
+    ['PO Lists', 'PO Settings'].forEach(function (n) { poProtect_(ss.getSheetByName(n), 'Changed by PO admins only', true); });
+  } finally { lock.releaseLock(); }
+  return 'Locked: ' + years.concat(['PO Lists', 'PO Settings']).join(', ') + '. These people can still type anywhere: ' +
+    poAdmins_().join(', ') + '.';
+}
+
+function adminPreview() {
+  poRequireAdmin_();
+  return poDigest_(currentReminders_());
+}
+
+function adminTestEmail() {
+  poRequireAdmin_();
+  var me = poMe_();
   MailApp.sendEmail({ to: me, subject: '[TEST] Weekly PO reminders', htmlBody: poDigest_(currentReminders_()) });
-  SpreadsheetApp.getUi().alert('One test email with every reminder in it was sent to ' + me + '. No one else was emailed.');
+  return 'One test email with every reminder in it was sent to ' + me + '. No one else was emailed.';
 }
 
-function menuStartReminders() {
-  var ui = SpreadsheetApp.getUi(), cfg = poSettings_();
-  if (!cfg.managers.length) { ui.alert('Fill in "Manager email" on the PO Settings tab first.'); return; }
-  if (!ScriptApp.WeekDay[cfg.day]) { ui.alert('"Reminder day" on the PO Settings tab is not a day of the week.'); return; }
-  var people = currentReminders_().filter(function (m) { return !m.manager; }).length;
-  var ok = ui.alert('Start weekly PO reminders?', 'Every ' + cfg.day.charAt(0) + cfg.day.slice(1).toLowerCase() +
-    ', real emails will go to each purchaser with open POs (' + people + ' right now) and to ' +
-    cfg.managers.join(', ') + '. They are sent from your account.', ui.ButtonSet.YES_NO);
-  if (ok !== ui.Button.YES) return;
+function adminStart() {
+  poRequireAdmin_();
+  var cfg = poSettings_();
+  if (!cfg.managers.length) throw new Error('Fill in "Manager email" on the PO Settings tab first.');
+  if (!ScriptApp.WeekDay[cfg.day]) throw new Error('"Reminder day" on the PO Settings tab is not a day of the week.');
   removePoTriggers_();
   ScriptApp.newTrigger(PO_TRIGGER).timeBased().onWeekDay(ScriptApp.WeekDay[cfg.day]).atHour(cfg.hour)
-    .inTimezone(SpreadsheetApp.getActive().getSpreadsheetTimeZone()).create();
+    .inTimezone(poSs_().getSpreadsheetTimeZone()).create();
   setRemindersOn_('Yes');
-  ui.alert('Weekly reminders are on.');
+  return 'Weekly reminders are on.';
 }
 
-function menuStopReminders() {
+function adminStop() {
+  poRequireAdmin_();
   removePoTriggers_();
   setRemindersOn_('No');
-  SpreadsheetApp.getUi().alert('Weekly reminders are off.');
+  return 'Weekly reminders are off.';
 }
 
-function removePoTriggers_() {
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === PO_TRIGGER) ScriptApp.deleteTrigger(t);
-  });
+function poTriggers_() {
+  return ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === PO_TRIGGER; });
 }
+
+function removePoTriggers_() { poTriggers_().forEach(function (t) { ScriptApp.deleteTrigger(t); }); }
 
 function setRemindersOn_(v) {
-  var sh = SpreadsheetApp.getActive().getSheetByName('PO Settings');
+  var sh = poSs_().getSheetByName('PO Settings');
   sh.getDataRange().getValues().forEach(function (r, i) {
     if (String(r[0]).trim() === 'Reminders on') sh.getRange(i + 1, 2).setValue(v);
   });
 }
 
-/** Run by the weekly trigger. */
+/** Run by the weekly trigger. Does nothing unless reminders are on, and sends at most once a day. */
 function sendWeeklyPoReminders() {
   var cfg = poSettings_();
   if (!cfg.on) return;
-  var lock = LockService.getDocumentLock();
+  var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    // If two people both started the schedule, only the first run that day sends.
-    var props = PropertiesService.getDocumentProperties();
-    var today = Utilities.formatDate(new Date(), SpreadsheetApp.getActive().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+    var props = PropertiesService.getScriptProperties();
+    var today = Utilities.formatDate(new Date(), poSs_().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
     if (props.getProperty('poRemindersSent') === today) return;
     var mails = currentReminders_();
     props.setProperty('poRemindersSent', today);
