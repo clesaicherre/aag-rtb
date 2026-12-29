@@ -67,7 +67,7 @@ For a new year, duplicate the latest year tab so the formulas come with it, then
 
 ## Entry form
 
-**PO Tracking → New PO…** opens the form in a new browser tab. It fills the next empty numbered rows, unlocks their
+**PO Tracking → New PO…** opens the form in a popup, with a link to open it in a tab instead. It fills the next empty numbered rows, unlocks their
 editable columns and shows the PO numbers. Choices come from **PO Lists**. The year tab is chosen from the bill month, so
 January 2027 goes on the 2027 tab even if it is entered in December.
 

@@ -34,7 +34,9 @@ function poSs_() { return SpreadsheetApp.openById(PO_SHEET_ID); }
 function doGet(e) {
   var admin = e && e.parameter && e.parameter.page === 'admin';
   return HtmlService.createHtmlOutputFromFile(admin ? 'PoAdmin' : 'PoForm').setTitle(admin ? 'PO admin' : 'New PO')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    // Lets the sheet's popup show the form.
+    .setXFrameOptionsMode(admin ? HtmlService.XFrameOptionsMode.DEFAULT : HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
 function poMe_() {

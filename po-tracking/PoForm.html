@@ -32,7 +32,7 @@
 </style>
 </head>
 <body>
-<h1>New PO</h1>
+<h1 id="title">New PO</h1>
 <p id="loading">Loading…</p>
 
 <form id="form" hidden novalidate>
@@ -105,6 +105,7 @@
   <table><tbody id="doneRows"></tbody></table>
   <button type="button" id="again">Enter another</button>
   <a id="toSheet">Open the row in the sheet</a>
+  <p id="closeHint" class="hint" hidden>Close this window to see it in the sheet.</p>
 </div>
 
 <script>
@@ -199,6 +200,11 @@
     });
   });
   $('again').addEventListener('click', reset);
+  // In the sheet's popup the window already has a title, and the sheet is right behind it.
+  google.script.url.getLocation(function (loc) {
+    if (!loc.parameter.popup) return;
+    $('title').hidden = true; $('toSheet').hidden = true; $('closeHint').hidden = false;
+  });
   google.script.run.withSuccessHandler(start).withFailureHandler(fail).getPoFormData();
 </script>
 </body>
